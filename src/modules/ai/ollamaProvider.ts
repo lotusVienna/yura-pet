@@ -1,0 +1,136 @@
+import type { AIMessage, AIProvider, ChatOptions, StreamChunk } from "./types";
+import { NdjsonParser } from "./ndjsonParser";
+
+export class TimeoutError extends Error {
+  constructor(message = "请求超时") {
+    super(message);
+    this.name = "TimeoutError";
+  }
+}
+
+export class StreamEndedError extends Error {
+  constructor(message = "流意外结束") {
+    super(message);
+    this.name = "StreamEndedError";
+  }
+}
+
+export class OllamaProvider implements AIProvider {
+  id = "ollama";
+  private baseUrl: string;
+
+  constructor(baseUrl = "http://127.0.0.1:11434") {
+    this.baseUrl = baseUrl.replace(/\/$/, "");
+  }
+
+  setBaseUrl(url: string): void {
+    this.baseUrl = url.replace(/\/$/, "");
+  }
+
+  async testConnection(): Promise<boolean> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 5000);
+    try {
+      const res = await fetch(`${this.baseUrl}/api/tags`, { method: "GET", signal: ctrl.signal });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async listModels(): Promise<string[]> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(`${this.baseUrl}/api/tags`, { signal: ctrl.signal });
+      if (!res.ok) throw new Error(`Ollama tags failed: ${res.status}`);
+      const data = await res.json();
+      return (data.models ?? []).map((m: { name: string }) => m.name);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async chatStream(
+    messages: AIMessage[],
+    options: ChatOptions,
+    onChunk: (chunk: StreamChunk) => void
+  ): Promise<void> {
+    const combined = new AbortController();
+    const timeout = options.timeoutMs ?? 120_000;
+    let timedOut = false;
+
+    const onUserAbort = () => combined.abort();
+    const onTimeout = () => {
+      timedOut = true;
+      combined.abort();
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) combined.abort();
+      else options.signal.addEventListener("abort", onUserAbort, { once: true });
+    }
+    const timer = setTimeout(onTimeout, timeout);
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let gotDone = false;
+
+    try {
+      const res = await fetch(`${this.baseUrl}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: options.model, messages, stream: true }),
+        signal: combined.signal,
+      });
+
+      if (!res.ok) {
+        const text = await res.text().catch(() => "");
+        throw new Error(`Ollama HTTP ${res.status}: ${text.slice(0, 200)}`);
+      }
+      if (!res.body) throw new Error("Ollama response has no body");
+
+      const parser = new NdjsonParser();
+      reader = res.body.getReader();
+      while (true) {
+        const result = await reader.read();
+        if (result.done) {
+          const finals = parser.finish();
+          for (const r of finals) {
+            if (r.error) throw new Error(r.error);
+            if (r.done) gotDone = true;
+            onChunk({ content: r.content, done: r.done });
+          }
+          break;
+        }
+        const results = parser.push(result.value);
+        for (const r of results) {
+          if (r.error) throw new Error(r.error);
+          if (r.done) gotDone = true;
+          onChunk({ content: r.content, done: r.done });
+        }
+      }
+
+      if (!gotDone) throw new StreamEndedError();
+    } catch (err) {
+      if (timedOut && !(options.signal?.aborted)) throw new TimeoutError();
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (options.signal) options.signal.removeEventListener("abort", onUserAbort);
+      if (reader) {
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore */
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+}

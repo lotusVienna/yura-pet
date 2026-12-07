@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Yura Pet</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <div id="pet-container">
+      <div id="pet" class="pet idle">
+        <div id="sprite" class="sprite idle"></div>
+      </div>
+      <div id="bubble" class="bubble hidden">你好！我是 Yura</div>
+    </div>
+
+    <!-- 右键菜单 -->
+    <div id="context-menu" class="context-menu hidden no-drag">
+      <button id="menu-chat">打开聊天</button>
+      <button id="menu-settings">设置</button>
+      <button id="menu-sleep">休眠 / 唤醒</button>
+      <button id="menu-character">切换角色（未实现）</button>
+    </div>
+
+    <!-- 轻量设置面板 -->
+    <div id="settings-panel" class="settings-panel hidden no-drag">
+      <div class="settings-header">
+        <span>设置（轻量）</span>
+        <button id="settings-close">×</button>
+      </div>
+      <div class="settings-body">
+        <button id="settings-test-anim">测试动画</button>
+        <button id="settings-clear-pos">清除窗口位置</button>
+        <button id="settings-about">关于</button>
+        <p class="note">角色管理、AI 配置、插件管理：暂未实现</p>
+      </div>
+    </div>
+
+    <!-- 聊天面板 -->
+    <div id="chat-panel" class="chat-panel hidden no-drag">
+      <div class="chat-header">
+        <span>Yura 聊天</span>
+        <button id="chat-close" class="no-drag">×</button>
+      </div>
+      <div class="chat-status-row">
+        <span id="chat-status">未连接</span>
+        <select id="chat-model" class="no-drag"></select>
+      </div>
+      <div id="chat-log" class="chat-log"></div>
+      <div class="chat-input-row">
+        <input id="chat-input" class="no-drag" placeholder="输入消息..." />
+        <button id="chat-send" class="no-drag">发送</button>
+        <button id="chat-stop" class="no-drag">停止</button>
+      </div>
+    </div>
+  </body>
+</html>
