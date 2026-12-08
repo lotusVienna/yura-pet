@@ -31,22 +31,51 @@ html, body {
   cursor: pointer;
 }
 
+/*
+ * 粉色渐变方块的透明度：
+ * 渐变色全部使用 rgba，alpha 来自 --sprite-alpha（仅作用于方块自身）。
+ * 不使用元素级 opacity：opacity 会连带影响子元素，且容易被状态类覆盖。
+ * 不使用 backdrop-filter：透明窗口下它没有可模糊的内容，且在 WebView2 上开销大。
+ * 各状态类只改 background-image，不再用 background 简写，避免重置 size/position/alpha。
+ */
+:root {
+  --sprite-alpha: 0.72;
+  --sprite-alpha-sleep: 0.5;
+}
+
 .sprite {
   width: 100%;
   height: 100%;
   border-radius: 16px;
-  background: linear-gradient(135deg, #ff9a9e 0%, #fecfef 50%, #fecfef 100%);
+  background-image: linear-gradient(
+    135deg,
+    rgba(255, 154, 158, var(--sprite-alpha)) 0%,
+    rgba(254, 207, 239, var(--sprite-alpha)) 50%,
+    rgba(254, 207, 239, var(--sprite-alpha)) 100%
+  );
   animation: bounce 2s infinite;
   background-size: contain;
   background-repeat: no-repeat;
   background-position: center;
 }
 
-.sprite.working { background: linear-gradient(135deg, #a1c4fd 0%, #c2e9fb 100%); }
-.sprite.waiting { background: linear-gradient(135deg, #fad0c4 0%, #ffd1ff 100%); animation: pulse 1s infinite; }
-.sprite.done { background: linear-gradient(135deg, #84fab0 0%, #8fd3f4 100%); }
-.sprite.error { background: linear-gradient(135deg, #ff9a9e 0%, #fad0c4 100%); }
-.sprite.sleeping { background: linear-gradient(135deg, #cfd9df 0%, #e2ebf0 100%); animation: none; opacity: 0.85; }
+.sprite.working {
+  background-image: linear-gradient(135deg, rgba(161, 196, 253, var(--sprite-alpha)) 0%, rgba(194, 233, 251, var(--sprite-alpha)) 100%);
+}
+.sprite.waiting {
+  background-image: linear-gradient(135deg, rgba(250, 208, 196, var(--sprite-alpha)) 0%, rgba(255, 209, 255, var(--sprite-alpha)) 100%);
+  animation: pulse 1s infinite;
+}
+.sprite.done {
+  background-image: linear-gradient(135deg, rgba(132, 250, 176, var(--sprite-alpha)) 0%, rgba(143, 211, 244, var(--sprite-alpha)) 100%);
+}
+.sprite.error {
+  background-image: linear-gradient(135deg, rgba(255, 154, 158, var(--sprite-alpha)) 0%, rgba(250, 208, 196, var(--sprite-alpha)) 100%);
+}
+.sprite.sleeping {
+  background-image: linear-gradient(135deg, rgba(207, 217, 223, var(--sprite-alpha-sleep)) 0%, rgba(226, 235, 240, var(--sprite-alpha-sleep)) 100%);
+  animation: none;
+}
 
 .bubble {
   position: absolute;
@@ -64,15 +93,18 @@ html, body {
 }
 .bubble.hidden { opacity: 0; }
 
-/* 右键菜单 */
+/* 右键菜单：fixed 定位，位置由 main.ts 根据窗口/屏幕可见区域计算 */
 .context-menu {
-  position: absolute;
+  position: fixed;
   background: rgba(255,255,255,0.98);
   border-radius: 8px;
   box-shadow: 0 4px 16px rgba(0,0,0,0.2);
   padding: 4px 0;
   z-index: 100;
-  min-width: 140px;
+  min-width: 150px;
+  max-width: calc(100vw - 16px);
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .context-menu.hidden { display: none; }
 .context-menu button {
@@ -84,8 +116,12 @@ html, body {
   padding: 8px 14px;
   font-size: 13px;
   cursor: pointer;
+  white-space: nowrap;
 }
 .context-menu button:hover { background: #f0f0f0; }
+.context-menu button.danger { color: #c0392b; }
+.context-menu button.danger:hover { background: #fdecea; }
+.menu-sep { height: 1px; margin: 4px 8px; background: #e5e5e5; }
 
 /* 设置面板 */
 .settings-panel {

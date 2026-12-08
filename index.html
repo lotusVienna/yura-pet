@@ -16,11 +16,14 @@
     </div>
 
     <!-- 右键菜单 -->
-    <div id="context-menu" class="context-menu hidden no-drag">
+    <div id="context-menu" class="context-menu hidden no-drag" role="menu">
       <button id="menu-chat">打开聊天</button>
       <button id="menu-settings">设置</button>
       <button id="menu-sleep">休眠 / 唤醒</button>
       <button id="menu-character">切换角色（未实现）</button>
+      <div class="menu-sep" role="separator"></div>
+      <button id="menu-hide">隐藏到托盘</button>
+      <button id="menu-quit" class="danger">退出 Yura Pet</button>
     </div>
 
     <!-- 轻量设置面板 -->

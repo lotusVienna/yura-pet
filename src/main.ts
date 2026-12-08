@@ -1,13 +1,16 @@
 import { getCurrentWindow, availableMonitors } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { check } from "@tauri-apps/plugin-updater";
-import { relaunch } from "@tauri-apps/plugin-process";
+import { relaunch, exit } from "@tauri-apps/plugin-process";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { petState } from "./modules/state";
 import { AnimationController } from "./modules/animation";
 import { ChatPanel } from "./modules/chat";
 import { characterManager } from "./modules/character";
 import { agentBus, applyAgentEvent } from "./modules/agent";
 import type { PetState } from "./types";
+import { computeMenuPosition, type Bounds } from "./modules/menuPosition";
 
 const UPDATE_CONFIGURED = false;
 
@@ -27,6 +30,8 @@ let savePosTimer: number | null = null;
 let testAnimTimer: number | null = null;
 let updateCheckTimer: number | null = null;
 let unlistenMoved: (() => void) | null = null;
+let unlistenQuit: (() => void) | null = null;
+let quitting = false;
 let mouseupFallbackRegistered = false;
 let destroyed = false;
 
@@ -78,42 +83,145 @@ function onPetClick(e: MouseEvent): void {
 }
 petEl.addEventListener("click", onPetClick);
 
+// ───────────────────────── 右键菜单（WebView 内智能定位）─────────────────────────
+// 方案 A：菜单仍在桌宠 WebView 内，用 position:fixed + 可见区域计算避免被裁切。
+// 窗口 320×400 足够容纳菜单；不引入独立菜单窗口，避免额外的窗口生命周期管理。
+const MENU_MARGIN = 6;
+const menuSleepEl = document.getElementById("menu-sleep") as HTMLElement;
+
+/** 窗口视口中、同时位于屏幕可用区域内的部分（单位：CSS 逻辑像素，视口坐标）。
+ * screenX/screenY、availLeft/availWidth 在 WebView2 中均为 CSS 逻辑像素，
+ * 与 fixed 定位、clientX/clientY 一致；不混用 PhysicalPosition。
+ * 不同缩放（100%/125%/150%/200%）下由浏览器自动处理 devicePixelRatio。
+ */
+function getVisibleBounds(): Bounds {
+  const full: Bounds = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+  try {
+    const sc = window.screen as Screen & { availLeft?: number; availTop?: number };
+    const aL = sc.availLeft ?? 0;
+    const aT = sc.availTop ?? 0;
+    const b: Bounds = {
+      left: Math.max(full.left, aL - window.screenX),
+      top: Math.max(full.top, aT - window.screenY),
+      right: Math.min(full.right, aL + sc.availWidth - window.screenX),
+      bottom: Math.min(full.bottom, aT + sc.availHeight - window.screenY),
+    };
+    // 窗口被拖到几乎完全离屏时，退化为整个视口，避免菜单尺寸被压到不可用
+    if (b.right - b.left < 100 || b.bottom - b.top < 100) return full;
+    return b;
+  } catch {
+    return full;
+  }
+}
+
+function closeMenu(): void {
+  menuEl.classList.add("hidden");
+}
+
+function isMenuOpen(): boolean {
+  return !menuEl.classList.contains("hidden");
+}
+
+function openMenu(x: number, y: number): void {
+  menuSleepEl.textContent = petState.state === "sleeping" ? "唤醒" : "休眠";
+  menuEl.style.visibility = "hidden";
+  menuEl.style.maxHeight = "";
+  menuEl.classList.remove("hidden");
+
+  const b = getVisibleBounds();
+  menuEl.style.maxHeight = `${Math.max(80, b.bottom - b.top - MENU_MARGIN * 2)}px`;
+  const w = menuEl.offsetWidth;
+  const h = menuEl.offsetHeight;
+
+  const pos = computeMenuPosition(x, y, w, h, b, MENU_MARGIN);
+  const left = pos.left;
+  const top = pos.top;
+
+  menuEl.style.left = `${left}px`;
+  menuEl.style.top = `${top}px`;
+  menuEl.style.visibility = "visible";
+}
+
 function onContextMenu(e: MouseEvent): void {
   if (destroyed) return;
   e.preventDefault();
   e.stopPropagation();
-  menuEl.style.left = `${e.clientX}px`;
-  menuEl.style.top = `${e.clientY}px`;
-  menuEl.classList.remove("hidden");
+  openMenu(e.clientX, e.clientY);
 }
 petEl.addEventListener("contextmenu", onContextMenu);
 
+/** 其它区域禁用 WebView 原生右键菜单（输入框保留，便于复制粘贴）。 */
+function onDocContextMenu(e: MouseEvent): void {
+  const t = e.target as HTMLElement | null;
+  if (t && t.closest("input, textarea, select")) return;
+  e.preventDefault();
+  closeMenu();
+}
+document.addEventListener("contextmenu", onDocContextMenu);
+
 function onDocClick(): void {
-  menuEl.classList.add("hidden");
+  closeMenu();
 }
 document.addEventListener("click", onDocClick);
 
-const menuEls = [
-  document.getElementById("menu-chat"),
-  document.getElementById("menu-settings"),
-  document.getElementById("menu-sleep"),
-  document.getElementById("menu-character"),
-  document.getElementById("settings-close"),
-  document.getElementById("settings-test-anim"),
-  document.getElementById("settings-clear-pos"),
-  document.getElementById("settings-about"),
-];
-const menuFns = [
-  () => { chat.show(); menuEl.classList.add("hidden"); },
-  () => { settingsEl.classList.remove("hidden"); menuEl.classList.add("hidden"); },
-  () => {
+/** 在菜单外按下鼠标（含点击桌宠本体、聊天面板）即关闭菜单。 */
+function onDocMouseDownCapture(e: MouseEvent): void {
+  if (!isMenuOpen()) return;
+  if (menuEl.contains(e.target as Node)) return;
+  closeMenu();
+}
+document.addEventListener("mousedown", onDocMouseDownCapture, true);
+
+function onDocKeyDown(e: KeyboardEvent): void {
+  if (e.key === "Escape") closeMenu();
+}
+document.addEventListener("keydown", onDocKeyDown);
+
+function onWindowBlur(): void {
+  closeMenu();
+}
+window.addEventListener("blur", onWindowBlur);
+
+// ───────────────────────── 菜单项 / 设置项 ─────────────────────────
+async function hideToTray(): Promise<void> {
+  try {
+    await invoke("hide_to_tray");
+  } catch (err) {
+    console.error("hide_to_tray failed:", err);
+    showMessage("无法隐藏到托盘，请使用 Alt+F4 或菜单退出", 3000);
+  }
+}
+
+/** 退出：先清理（取消 AI 请求、停止动画/定时器、移除监听），再由 Rust 结束进程。 */
+async function quitApp(): Promise<void> {
+  if (quitting) return;
+  quitting = true;
+  cleanup();
+  try {
+    await invoke("quit_app");
+  } catch (err) {
+    console.error("quit_app failed, fallback to process exit:", err);
+    try {
+      await exit(0);
+    } catch (err2) {
+      console.error("exit failed:", err2);
+    }
+  }
+}
+
+const menuBindings: Array<[string, () => void]> = [
+  ["menu-chat", () => { chat.show(); closeMenu(); }],
+  ["menu-settings", () => { settingsEl.classList.remove("hidden"); closeMenu(); }],
+  ["menu-sleep", () => {
     petState.toggleSleep();
     showMessage(petState.state === "sleeping" ? "进入休眠" : "已唤醒", 1500);
-    menuEl.classList.add("hidden");
-  },
-  () => { showMessage("角色切换：暂未实现（第一阶段）", 2500); menuEl.classList.add("hidden"); },
-  () => { settingsEl.classList.add("hidden"); },
-  () => {
+    closeMenu();
+  }],
+  ["menu-character", () => { showMessage("角色切换：暂未实现", 2500); closeMenu(); }],
+  ["menu-hide", () => { closeMenu(); void hideToTray(); }],
+  ["menu-quit", () => { closeMenu(); void quitApp(); }],
+  ["settings-close", () => { settingsEl.classList.add("hidden"); }],
+  ["settings-test-anim", () => {
     if (testAnimTimer) clearTimeout(testAnimTimer);
     anim.play("working");
     testAnimTimer = window.setTimeout(() => {
@@ -121,28 +229,65 @@ const menuFns = [
       if (!destroyed) anim.play(petState.state);
     }, 1200);
     showMessage("动画测试已执行", 1500);
-  },
-  () => {
+  }],
+  ["settings-clear-pos", () => {
     localStorage.removeItem(POS_KEY);
     showMessage("窗口位置已清除，下次启动使用默认位置", 2000);
-  },
-  () => { showMessage("Yura Pet v3 Phase 1.2 — 个人家庭桌宠", 2500); },
+  }],
+  ["settings-about", () => { showMessage("Yura Pet v3 Phase 2.2.7 — 个人家庭桌宠", 2500); }],
 ];
-for (let i = 0; i < menuEls.length; i++) {
-  const el = menuEls[i];
-  if (el) el.addEventListener("click", menuFns[i]);
+const boundMenuListeners: Array<[HTMLElement, () => void]> = [];
+// 注意：构建目标为 safari13（vite.config.ts），esbuild 无法降级解构语法，这里用索引循环
+for (let i = 0; i < menuBindings.length; i++) {
+  const id = menuBindings[i][0];
+  const fn = menuBindings[i][1];
+  const el = document.getElementById(id);
+  if (!el) {
+    console.warn(`menu element #${id} not found`);
+    continue;
+  }
+  el.addEventListener("click", fn);
+  boundMenuListeners.push([el, fn]);
 }
 
-async function onMouseDown(e: MouseEvent): Promise<void> {
-  if (destroyed || e.button !== 0) return;
-  const target = e.target as HTMLElement;
-  if (target.closest(".no-drag")) return;
+// ───────────────────────── 窗口拖动 ─────────────────────────
+// 只在桌宠本体（#pet）按下左键后，移动超过阈值才调用 startDragging：
+// 1) 纯点击/双击不会被拖动吞掉（Windows 上 startDragging 会吃掉 mouseup/click）；
+// 2) .no-drag 元素（菜单、聊天、设置、按钮）永远不会触发拖动；
+// 3) 透明区域不在 #pet 内，不会触发拖动。
+const DRAG_THRESHOLD_PX = 4;
+let dragOrigin: { x: number; y: number } | null = null;
+
+function endDragTracking(): void {
+  dragOrigin = null;
+  document.removeEventListener("mousemove", onDragMove);
+  document.removeEventListener("mouseup", endDragTracking);
+}
+
+async function onDragMove(e: MouseEvent): Promise<void> {
+  if (!dragOrigin || destroyed) return;
+  if (e.buttons === 0) {
+    endDragTracking();
+    return;
+  }
+  if (Math.hypot(e.screenX - dragOrigin.x, e.screenY - dragOrigin.y) < DRAG_THRESHOLD_PX) return;
+  endDragTracking();
+  closeMenu();
   try {
-    const win = getCurrentWindow();
-    await win.startDragging();
+    await getCurrentWindow().startDragging();
   } catch (err) {
     console.error("startDragging failed:", err);
   }
+}
+
+function onMouseDown(e: MouseEvent): void {
+  if (destroyed || e.button !== 0) return;
+  const target = e.target as HTMLElement;
+  if (target.closest(".no-drag")) return;
+  endDragTracking(); // 防止重复绑定
+  dragOrigin = { x: e.screenX, y: e.screenY };
+  document.addEventListener("mousemove", onDragMove);
+  document.addEventListener("mouseup", endDragTracking);
 }
 petEl.addEventListener("mousedown", onMouseDown);
 
@@ -266,7 +411,10 @@ async function checkUpdate(): Promise<void> {
 }
 
 function cleanup(): void {
+  if (destroyed) return; // 幂等：菜单退出 / 托盘退出 / beforeunload 可能重复触发
   destroyed = true;
+  // 先取消进行中的 AI 请求（会向 agentBus 发 cancelled，此时 petState 仍可用）
+  chat.destroy();
   if (bubbleTimer !== null) clearTimeout(bubbleTimer);
   if (clickTimer !== null) clearTimeout(clickTimer);
   if (savePosTimer !== null) clearTimeout(savePosTimer);
@@ -275,16 +423,25 @@ function cleanup(): void {
   petEl.removeEventListener("click", onPetClick);
   petEl.removeEventListener("contextmenu", onContextMenu);
   petEl.removeEventListener("mousedown", onMouseDown);
+  endDragTracking();
   document.removeEventListener("click", onDocClick);
-  for (let i = 0; i < menuEls.length; i++) {
-    const el = menuEls[i];
-    if (el) el.removeEventListener("click", menuFns[i]);
+  document.removeEventListener("contextmenu", onDocContextMenu);
+  document.removeEventListener("mousedown", onDocMouseDownCapture, true);
+  document.removeEventListener("keydown", onDocKeyDown);
+  window.removeEventListener("blur", onWindowBlur);
+  for (let i = 0; i < boundMenuListeners.length; i++) {
+    boundMenuListeners[i][0].removeEventListener("click", boundMenuListeners[i][1]);
   }
+  boundMenuListeners.length = 0;
   unsubState();
   unsubAgent();
   if (unlistenMoved) {
     unlistenMoved();
     unlistenMoved = null;
+  }
+  if (unlistenQuit) {
+    unlistenQuit();
+    unlistenQuit = null;
   }
   if (mouseupFallbackRegistered) {
     document.removeEventListener("mouseup", scheduleSavePosition);
@@ -292,12 +449,28 @@ function cleanup(): void {
   }
   anim.destroy();
   petState.destroy();
-  chat.destroy();
+}
+
+async function setupQuitListener(): Promise<void> {
+  if (destroyed) return;
+  try {
+    const un = await listen("yura:quit", () => {
+      void quitApp();
+    });
+    if (destroyed) {
+      un();
+      return;
+    }
+    unlistenQuit = un;
+  } catch (err) {
+    console.error("listen yura:quit failed:", err);
+  }
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
   await restoreWindowPosition();
   await setupPositionTracking();
+  await setupQuitListener();
   setPetState("idle", "Yura Pet 已启动");
   if (UPDATE_CONFIGURED) {
     updateCheckTimer = window.setTimeout(() => {
