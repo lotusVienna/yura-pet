@@ -211,6 +211,43 @@ async function quitApp(): Promise<void> {
   }
 }
 
+function updateDiag(partial: { base?: string; result?: string; error?: string; time?: string; path?: string }): void {
+  const origin = document.getElementById("diag-origin");
+  const protocol = document.getElementById("diag-protocol");
+  const base = document.getElementById("diag-base");
+  const path = document.getElementById("diag-path");
+  const time = document.getElementById("diag-time");
+  const result = document.getElementById("diag-result");
+  const error = document.getElementById("diag-error");
+  if (origin) origin.textContent = location.origin;
+  if (protocol) protocol.textContent = location.protocol;
+  if (base && partial.base !== undefined) base.textContent = partial.base;
+  if (path && partial.path !== undefined) path.textContent = partial.path;
+  if (time && partial.time !== undefined) time.textContent = partial.time;
+  if (result && partial.result !== undefined) result.textContent = partial.result;
+  if (error && partial.error !== undefined) error.textContent = partial.error;
+}
+
+function buildDiagText(): string {
+  const origin = document.getElementById("diag-origin")?.textContent ?? location.origin;
+  const protocol = document.getElementById("diag-protocol")?.textContent ?? location.protocol;
+  const base = document.getElementById("diag-base")?.textContent ?? "";
+  const path = document.getElementById("diag-path")?.textContent ?? "/api/tags";
+  const time = document.getElementById("diag-time")?.textContent ?? "";
+  const result = document.getElementById("diag-result")?.textContent ?? "";
+  const error = document.getElementById("diag-error")?.textContent ?? "";
+  return [
+    `origin: ${origin}`,
+    `protocol: ${protocol}`,
+    `base: ${base}`,
+    `path: ${path}`,
+    `time: ${time}`,
+    `result: ${result}`,
+    `error: ${error}`,
+    `note: TypeError Failed to fetch 可能是 CSP、CORS 或网络问题，无法仅凭此区分原因。`,
+  ].join("\n");
+}
+
 const menuBindings: Array<[string, () => void]> = [
   ["menu-chat", () => { chat.show(); closeMenu(); }],
   ["menu-settings", () => { settingsEl.classList.remove("hidden"); closeMenu(); }],
@@ -236,24 +273,58 @@ const menuBindings: Array<[string, () => void]> = [
     localStorage.removeItem(POS_KEY);
     showMessage("窗口位置已清除，下次启动使用默认位置", 2000);
   }],
-  ["settings-about", () => { showMessage("Yura Pet v3 Phase 2.2.8 — 远程 Ollama", 2500); }],
+  ["settings-about", () => { showMessage("Yura Pet v3 Phase 2.2.9 — 远程 Ollama 诊断", 2500); }],
   ["settings-test-conn", async () => {
     const input = document.getElementById("settings-ollama-url") as HTMLInputElement;
     const status = document.getElementById("settings-conn-status");
-    const v = validateOllamaUrl(input?.value ?? "");
+    const rawUrl = input?.value ?? "";
+    const v = validateOllamaUrl(rawUrl);
+    updateDiag({ base: rawUrl, path: "/api/tags", result: "验证中...", error: "", time: "-" });
     if (!v.ok) {
       if (status) status.textContent = v.error;
+      updateDiag({ result: "URL 格式错误", error: v.error });
       return;
     }
     if (!isCspAllowed(v.normalized)) {
-      if (status) status.textContent = "该地址未在 CSP 白名单中，请求将被阻止。请使用默认地址或 127.0.0.1";
+      const msg = "该地址未在 CSP 白名单中，请求将被阻止。请使用默认地址或 127.0.0.1:11434";
+      if (status) status.textContent = msg;
+      updateDiag({ base: v.normalized, result: "CSP 拒绝", error: msg });
       return;
     }
     if (status) status.textContent = "连接中...";
-    // 使用临时 Provider，不修改正式配置
+    updateDiag({ base: v.normalized, result: "连接中...", error: "" });
+    const t0 = Date.now();
     const temp = new OllamaProvider(v.normalized);
     const detail = await temp.testConnectionDetail();
+    const elapsed = Date.now() - t0;
     if (status) status.textContent = detail.message;
+    let raw = "";
+    if (!detail.ok) {
+      // 诊断性二次请求，记录完整错误名称与信息（不改变正式 Provider）
+      const t1 = Date.now();
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        const res = await fetch(`${v.normalized}/api/tags`, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) raw = `HTTP ${res.status} ${res.statusText}`;
+        else {
+          try {
+            const data = await res.json();
+            if (!data || !Array.isArray(data.models)) raw = "Ollama 返回异常：缺少 models 数组";
+          } catch (je) {
+            raw = `JSON 解析失败：${String(je)}`;
+          }
+        }
+      } catch (err) {
+        const e = err as Error;
+        if (e.name === "AbortError") raw = "请求超时";
+        else raw = `${e.name}: ${e.message}`;
+      }
+      updateDiag({ base: v.normalized, result: detail.message, error: raw, time: `${Date.now() - t1}ms (diag)` });
+    } else {
+      updateDiag({ base: v.normalized, result: detail.message, error: "", time: `${elapsed}ms` });
+    }
   }],
   ["settings-refresh-models", async () => {
     await chat.refreshModels();
@@ -289,6 +360,13 @@ const menuBindings: Array<[string, () => void]> = [
     const p = chat.getService().getProvider();
     if (p instanceof OllamaProvider) p.setBaseUrl(DEFAULT_OLLAMA_URL);
     showMessage("已恢复默认地址", 1500);
+  }],
+  ["settings-copy-diag", () => {
+    const text = buildDiagText();
+    navigator.clipboard.writeText(text).then(
+      () => showMessage("诊断信息已复制", 1500),
+      () => showMessage("复制失败", 2000)
+    );
   }],
 ];
 const boundMenuListeners: Array<[HTMLElement, () => void]> = [];
@@ -526,6 +604,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   const cfg = loadOllamaConfig();
   const urlInput = document.getElementById("settings-ollama-url") as HTMLInputElement | null;
   if (urlInput) urlInput.value = cfg.baseUrl;
+  updateDiag({ base: cfg.baseUrl, result: "未测试", error: "" });
   await restoreWindowPosition();
   await setupPositionTracking();
   await setupQuitListener();
