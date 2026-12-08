@@ -19,12 +19,16 @@ export class OllamaProvider implements AIProvider {
   id = "ollama";
   private baseUrl: string;
 
-  constructor(baseUrl = "http://127.0.0.1:11434") {
-    this.baseUrl = baseUrl.replace(/\/$/, "");
+  constructor(baseUrl = "http://192.168.250.116:11434") {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
   }
 
   setBaseUrl(url: string): void {
-    this.baseUrl = url.replace(/\/$/, "");
+    this.baseUrl = url.trim().replace(/\/+$/, "");
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
   }
 
   async testConnection(): Promise<boolean> {
@@ -35,6 +39,26 @@ export class OllamaProvider implements AIProvider {
       return res.ok;
     } catch {
       return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** 带详细错误的连接测试 */
+  async testConnectionDetail(): Promise<{ ok: boolean; message: string; modelCount?: number }> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const res = await fetch(`${this.baseUrl}/api/tags`, { method: "GET", signal: ctrl.signal });
+      if (!res.ok) return { ok: false, message: `HTTP ${res.status}` };
+      const data = await res.json();
+      const models = Array.isArray(data.models) ? data.models : null;
+      if (!models) return { ok: false, message: "返回数据格式错误" };
+      return { ok: true, message: `已连接，${models.length} 个模型`, modelCount: models.length };
+    } catch (err) {
+      const name = (err as Error).name;
+      if (name === "AbortError") return { ok: false, message: "连接超时" };
+      return { ok: false, message: `服务器无法访问：${String(err)}` };
     } finally {
       clearTimeout(timer);
     }

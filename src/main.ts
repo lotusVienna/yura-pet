@@ -10,6 +10,8 @@ import { ChatPanel } from "./modules/chat";
 import { characterManager } from "./modules/character";
 import { agentBus, applyAgentEvent } from "./modules/agent";
 import type { PetState } from "./types";
+import { loadOllamaConfig, saveOllamaConfig, validateOllamaUrl, DEFAULT_OLLAMA_URL, isCspAllowed } from "./modules/ai/ollamaConfig";
+import { OllamaProvider } from "./modules/ai/ollamaProvider";
 import { computeMenuPosition, type Bounds } from "./modules/menuPosition";
 
 const UPDATE_CONFIGURED = false;
@@ -234,7 +236,60 @@ const menuBindings: Array<[string, () => void]> = [
     localStorage.removeItem(POS_KEY);
     showMessage("窗口位置已清除，下次启动使用默认位置", 2000);
   }],
-  ["settings-about", () => { showMessage("Yura Pet v3 Phase 2.2.7 — 个人家庭桌宠", 2500); }],
+  ["settings-about", () => { showMessage("Yura Pet v3 Phase 2.2.8 — 远程 Ollama", 2500); }],
+  ["settings-test-conn", async () => {
+    const input = document.getElementById("settings-ollama-url") as HTMLInputElement;
+    const status = document.getElementById("settings-conn-status");
+    const v = validateOllamaUrl(input?.value ?? "");
+    if (!v.ok) {
+      if (status) status.textContent = v.error;
+      return;
+    }
+    if (!isCspAllowed(v.normalized)) {
+      if (status) status.textContent = "该地址未在 CSP 白名单中，请求将被阻止。请使用默认地址或 127.0.0.1";
+      return;
+    }
+    if (status) status.textContent = "连接中...";
+    // 使用临时 Provider，不修改正式配置
+    const temp = new OllamaProvider(v.normalized);
+    const detail = await temp.testConnectionDetail();
+    if (status) status.textContent = detail.message;
+  }],
+  ["settings-refresh-models", async () => {
+    await chat.refreshModels();
+  }],
+  ["settings-save-ollama", () => {
+    const input = document.getElementById("settings-ollama-url") as HTMLInputElement;
+    const v = validateOllamaUrl(input?.value ?? "");
+    if (!v.ok) {
+      showMessage(v.error, 2000);
+      return;
+    }
+    if (!isCspAllowed(v.normalized)) {
+      showMessage("该地址不在 CSP 白名单中，无法保存。请使用默认地址或 127.0.0.1:11434", 3000);
+      return;
+    }
+    const ok = saveOllamaConfig({ baseUrl: v.normalized, model: chat.getService().getModel() });
+    if (!ok) {
+      showMessage("保存失败，配置未改变", 2000);
+      return;
+    }
+    const p = chat.getService().getProvider();
+    if (p instanceof OllamaProvider) p.setBaseUrl(v.normalized);
+    showMessage("Ollama 配置已保存", 1500);
+  }],
+  ["settings-reset-url", () => {
+    const ok = saveOllamaConfig({ baseUrl: DEFAULT_OLLAMA_URL, model: chat.getService().getModel() });
+    if (!ok) {
+      showMessage("恢复失败，配置未改变", 2000);
+      return;
+    }
+    const input = document.getElementById("settings-ollama-url") as HTMLInputElement;
+    if (input) input.value = DEFAULT_OLLAMA_URL;
+    const p = chat.getService().getProvider();
+    if (p instanceof OllamaProvider) p.setBaseUrl(DEFAULT_OLLAMA_URL);
+    showMessage("已恢复默认地址", 1500);
+  }],
 ];
 const boundMenuListeners: Array<[HTMLElement, () => void]> = [];
 // 注意：构建目标为 safari13（vite.config.ts），esbuild 无法降级解构语法，这里用索引循环
@@ -468,6 +523,9 @@ async function setupQuitListener(): Promise<void> {
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
+  const cfg = loadOllamaConfig();
+  const urlInput = document.getElementById("settings-ollama-url") as HTMLInputElement | null;
+  if (urlInput) urlInput.value = cfg.baseUrl;
   await restoreWindowPosition();
   await setupPositionTracking();
   await setupQuitListener();

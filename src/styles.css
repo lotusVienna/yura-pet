@@ -152,6 +152,23 @@ html, body {
   cursor: pointer;
 }
 .settings-body { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.settings-body label {
+  display: flex;
+  flex-direction: column;
+  font-size: 12px;
+  gap: 4px;
+}
+.settings-body input {
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.settings-row {
+  display: flex;
+  gap: 6px;
+}
+.settings-row button { flex: 1; }
 .settings-body button {
   border: 1px solid #ddd;
   background: #fff;

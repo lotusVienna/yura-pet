@@ -33,10 +33,23 @@
         <button id="settings-close">×</button>
       </div>
       <div class="settings-body">
+        <label>Ollama 地址
+          <input id="settings-ollama-url" class="no-drag" type="text" />
+        </label>
+        <div class="settings-row">
+          <button id="settings-test-conn">测试连接</button>
+          <button id="settings-refresh-models">刷新模型</button>
+        </div>
+        <div class="settings-row">
+          <button id="settings-save-ollama">保存</button>
+          <button id="settings-reset-url">恢复默认</button>
+        </div>
+        <span id="settings-conn-status" class="note">未测试</span>
+        <p class="note">CSP 白名单：127.0.0.1 / 192.168.250.116（端口 11434）。其他地址请求将被阻止。</p>
+        <hr />
         <button id="settings-test-anim">测试动画</button>
         <button id="settings-clear-pos">清除窗口位置</button>
         <button id="settings-about">关于</button>
-        <p class="note">角色管理、AI 配置、插件管理：暂未实现</p>
       </div>
     </div>
 

@@ -1,5 +1,6 @@
 import { ChatService } from "./ai/chatService";
 import { OllamaProvider } from "./ai/ollamaProvider";
+import { loadOllamaConfig, saveOllamaConfig } from "./ai/ollamaConfig";
 
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
@@ -30,7 +31,10 @@ export class ChatPanel {
   private uiGeneration = 0;
 
   constructor(service?: ChatService) {
-    this.service = service ?? new ChatService(new OllamaProvider());
+    const cfg = loadOllamaConfig();
+    const provider = new OllamaProvider(cfg.baseUrl);
+    this.service = service ?? new ChatService(provider, cfg.model || "llama3.2");
+    if (cfg.model) this.service.setModel(cfg.model);
     this.panel = document.getElementById("chat-panel") as HTMLElement;
     this.log = document.getElementById("chat-log") as HTMLElement;
     this.input = document.getElementById("chat-input") as HTMLInputElement;
@@ -47,7 +51,13 @@ export class ChatPanel {
     };
     this.onCloseClick = () => this.hide();
     this.onModelChange = () => {
-      if (this.modelSelect) this.service.setModel(this.modelSelect.value);
+      if (this.modelSelect) {
+        this.service.setModel(this.modelSelect.value);
+        const p = this.service.getProvider();
+        if (p instanceof OllamaProvider) {
+          saveOllamaConfig({ baseUrl: p.getBaseUrl(), model: this.modelSelect.value });
+        }
+      }
     };
 
     this.sendBtn?.addEventListener("click", this.onSendClick);
@@ -69,6 +79,16 @@ export class ChatPanel {
     this.service.cancel("close");
     this.panel.classList.add("hidden");
     this.onClose?.();
+  }
+
+  /** 仅刷新模型列表，不打开面板 */
+  async refreshModels(): Promise<void> {
+    if (this.destroyed) return;
+    await this.refreshStatus();
+  }
+
+  getService(): ChatService {
+    return this.service;
   }
 
   isVisible(): boolean {

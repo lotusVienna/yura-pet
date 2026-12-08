@@ -1,19 +1,13 @@
-# Yura Pet v3 Phase 2.2.7.1
+# Yura Pet v3 Phase 2.2.8.5
 
-基于 Claude Phase 2.2.7 的独立复核与稳定性修复。
+配置保存原子性修复。
 
 ## 本阶段修复
 
-- 测试脚本改用 `os.tmpdir()`，Windows/Linux/macOS 均可正确创建临时目录
-- 菜单定位注释明确 CSS 逻辑像素，避免与 PhysicalPosition 混用
-- 保留 Claude 的粉色透明、拖动阈值、智能菜单、托盘退出兜底
+- 保存与恢复默认均先调用 `saveOllamaConfig()`
+- 仅保存成功后才修改正式 Provider
+- 保存失败不改变 Provider，不覆盖已有配置，并显示错误
 
-## AI 核心
+## 未修改
 
-未修改 Phase 2.2.6 已验收的 ChatService / OllamaProvider / NDJSON / state / agent。
-
-## 尚未实现
-
-- OpenAI 兼容 API
-- 完整设置中心
-- Windows Credential Manager
+ChatService、OllamaProvider 请求逻辑、NDJSON、停止生成、Agent、CSP、桌宠交互。
