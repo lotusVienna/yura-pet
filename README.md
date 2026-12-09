@@ -1,23 +1,15 @@
-# Yura Pet v3 Phase 2.3.1
+# Yura Pet v3 Phase 2.2.10
 
-SQLite 聊天历史数据层。
+Qwen3 默认关闭显式 Thinking 模式。
 
-## 本阶段实现
+## 本阶段修改
 
-- `conversations` / `messages` 表，外键，索引
-- 版本化迁移（schema_version）
-- 创建、列表、重命名、删除会话
-- 保存消息、更新状态、按会话读取
-- 导出/导入字节（供后续重启恢复使用）
-- 真实 sql.js SQLite 测试
-
-## 尚未实现（后续子阶段）
-
-- 接入 ChatService 自动保存（2.3.2）
-- 会话 UI（2.3.3）
-- 启动恢复与上下文（2.3.4）
-- 异常与实机验收（2.3.5）
+- Qwen3 聊天模型（`qwen3` / `qwen3:tag`）请求增加 `think: false`
+- `llama3.2`、`gemma3` 不传 `think`
+- `listModels()` 保留 `/api/tags` 完整列表（含 embedding）
+- 选择或发送 embedding 模型时明确提示，Provider 层拒绝且不发请求
+- 仅关闭 API 显式 thinking 字段，不表示模型内部完全不推理
 
 ## 未修改
 
-ChatService、OllamaProvider、NDJSON、请求生命周期、桌宠 UI。
+ChatService、NDJSON、取消/隔离生命周期、OpenAI Provider、桌宠 UI。

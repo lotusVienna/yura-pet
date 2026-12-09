@@ -1,5 +1,5 @@
 import { ChatService } from "./ai/chatService";
-import { OllamaProvider } from "./ai/ollamaProvider";
+import { OllamaProvider, isEmbeddingModel } from "./ai/ollamaProvider";
 import { loadOllamaConfig, saveOllamaConfig } from "./ai/ollamaConfig";
 
 export interface ChatMessage {
@@ -53,6 +53,9 @@ export class ChatPanel {
     this.onModelChange = () => {
       if (this.modelSelect) {
         this.service.setModel(this.modelSelect.value);
+        if (isEmbeddingModel(this.modelSelect.value) && this.statusEl) {
+          this.statusEl.textContent = "这是 embedding 模型，不能用于聊天";
+        }
         const p = this.service.getProvider();
         if (p instanceof OllamaProvider) {
           saveOllamaConfig({ baseUrl: p.getBaseUrl(), model: this.modelSelect.value });
@@ -147,6 +150,10 @@ export class ChatPanel {
     if (this.destroyed) return;
     const text = this.input.value.trim();
     if (!text) return;
+    if (isEmbeddingModel(this.service.getModel())) {
+      this.append("system", `模型 ${this.service.getModel()} 是 embedding 模型，不能用于聊天`);
+      return;
+    }
     this.append("user", text);
     this.input.value = "";
 

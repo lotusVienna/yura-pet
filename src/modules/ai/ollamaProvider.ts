@@ -15,6 +15,30 @@ export class StreamEndedError extends Error {
   }
 }
 
+export class EmbeddingModelError extends Error {
+  constructor(model: string) {
+    super(`模型 ${model} 是 embedding 模型，不能作为聊天模型使用`);
+    this.name = "EmbeddingModelError";
+  }
+}
+
+/** Qwen3 聊天模型（排除 embedding）。仅匹配 qwen3 或 qwen3:tag，避免误判 qwen3-embedding。 */
+export function isQwen3ChatModel(model: string): boolean {
+  const n = model.trim().toLowerCase();
+  if (!n || n.includes("embedding")) return false;
+  return n === "qwen3" || n.startsWith("qwen3:");
+}
+
+export function isEmbeddingModel(model: string): boolean {
+  return model.trim().toLowerCase().includes("embedding");
+}
+
+export function buildChatBody(model: string, messages: AIMessage[]): Record<string, unknown> {
+  if (isEmbeddingModel(model)) throw new EmbeddingModelError(model);
+  const body: Record<string, unknown> = { model, messages, stream: true };
+  if (isQwen3ChatModel(model)) body.think = false;
+  return body;
+}
 export class OllamaProvider implements AIProvider {
   id = "ollama";
   private baseUrl: string;
@@ -105,7 +129,7 @@ export class OllamaProvider implements AIProvider {
       const res = await fetch(`${this.baseUrl}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: options.model, messages, stream: true }),
+        body: JSON.stringify(buildChatBody(options.model, messages)),
         signal: combined.signal,
       });
 
