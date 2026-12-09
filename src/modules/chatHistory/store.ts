@@ -20,6 +20,7 @@ export interface ChatHistoryMessage {
   role: "system" | "user" | "assistant";
   content: string;
   createdAt: number;
+  updatedAt: number;
   status: "pending" | "complete" | "cancelled" | "error";
 }
 
@@ -72,6 +73,10 @@ export class ChatHistoryStore {
     if (this.closed) return;
     this.closed = true;
     this.db.close();
+  }
+
+  isClosed(): boolean {
+    return this.closed;
   }
 
   getSchemaVersion(): number {
@@ -152,11 +157,20 @@ export class ChatHistoryStore {
 
   addMessage(msg: ChatHistoryMessage): void {
     this.assertOpen();
+    const exists = this.db.prepare("SELECT 1 FROM conversations WHERE id = ?");
+    try {
+      exists.bind([msg.conversationId]);
+      if (!exists.step()) {
+        throw new Error(`会话不存在，拒绝写入消息: ${msg.conversationId}`);
+      }
+    } finally {
+      exists.free();
+    }
     this.db.run("BEGIN");
     try {
       this.db.run(
-        "INSERT INTO messages (id, conversation_id, role, content, created_at, status) VALUES (?, ?, ?, ?, ?, ?)",
-        [msg.id, msg.conversationId, msg.role, msg.content, msg.createdAt, msg.status]
+        "INSERT INTO messages (id, conversation_id, role, content, created_at, updated_at, status) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [msg.id, msg.conversationId, msg.role, msg.content, msg.createdAt, msg.updatedAt ?? msg.createdAt, msg.status]
       );
       this.db.run("UPDATE conversations SET updated_at = ? WHERE id = ?", [msg.createdAt, msg.conversationId]);
       this.db.run("COMMIT");
@@ -172,10 +186,11 @@ export class ChatHistoryStore {
 
   updateMessageStatus(id: string, status: ChatHistoryMessage["status"], content?: string): boolean {
     this.assertOpen();
+    const now = Date.now();
     if (content !== undefined) {
-      this.db.run("UPDATE messages SET status = ?, content = ? WHERE id = ?", [status, content, id]);
+      this.db.run("UPDATE messages SET status = ?, content = ?, updated_at = ? WHERE id = ?", [status, content, now, id]);
     } else {
-      this.db.run("UPDATE messages SET status = ? WHERE id = ?", [status, id]);
+      this.db.run("UPDATE messages SET status = ?, updated_at = ? WHERE id = ?", [status, now, id]);
     }
     return this.db.getRowsModified() > 0;
   }
@@ -183,7 +198,7 @@ export class ChatHistoryStore {
   listMessages(conversationId: string): ChatHistoryMessage[] {
     this.assertOpen();
     const stmt = this.db.prepare(
-      "SELECT id, conversation_id, role, content, created_at, status FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, id ASC"
+      "SELECT id, conversation_id, role, content, created_at, updated_at, status FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, id ASC"
     );
     try {
       stmt.bind([conversationId]);
@@ -196,7 +211,8 @@ export class ChatHistoryStore {
           role: r[2] as ChatHistoryMessage["role"],
           content: String(r[3]),
           createdAt: Number(r[4]),
-          status: r[5] as ChatHistoryMessage["status"],
+          updatedAt: Number(r[5] ?? r[4]),
+          status: r[6] as ChatHistoryMessage["status"],
         });
       }
       return out;

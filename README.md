@@ -1,15 +1,22 @@
-# Yura Pet v3 Phase 2.2.10
+# Yura Pet v3 Phase 2.3.2-A
 
-Qwen3 默认关闭显式 Thinking 模式。
+SQLite 聊天历史磁盘持久化基础设施。
 
-## 本阶段修改
+## 本阶段实现
 
-- Qwen3 聊天模型（`qwen3` / `qwen3:tag`）请求增加 `think: false`
-- `llama3.2`、`gemma3` 不传 `think`
-- `listModels()` 保留 `/api/tags` 完整列表（含 embedding）
-- 选择或发送 embedding 模型时明确提示，Provider 层拒绝且不发请求
-- 仅关闭 API 显式 thinking 字段，不表示模型内部完全不推理
+- 数据库文件：`yura-chat.sqlite`
+- Windows 路径：`%APPDATA%\com.yura.pet\yura-chat.sqlite`
+- Linux 路径：`~/.local/share/com.yura.pet/yura-chat.sqlite`
+- Rust 命令：`chat_db_path` / `chat_db_read` / `chat_db_write`
+- 首次启动自动创建目录和数据库
+- Schema v2：messages.updated_at
+- 会话不存在时拒绝写入消息
+- 初始化失败返回明确错误
 
-## 未修改
+## 未接入
 
-ChatService、NDJSON、取消/隔离生命周期、OpenAI Provider、桌宠 UI。
+ChatService、ChatPanel、OllamaProvider。下一阶段再集成。
+
+## Windows 实机
+
+本环境未执行 Windows 打包和实机验收。

@@ -1,6 +1,6 @@
 /** 聊天历史数据库结构与版本化迁移（SQLite） */
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export const MIGRATIONS: Array<{ version: number; sql: string }> = [
   {
@@ -28,6 +28,14 @@ export const MIGRATIONS: Array<{ version: number; sql: string }> = [
       );
       CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at);
+    `,
+  },
+  {
+    version: 2,
+    sql: `
+      ALTER TABLE messages ADD COLUMN updated_at INTEGER;
+      UPDATE messages SET updated_at = created_at WHERE updated_at IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_messages_updated ON messages(updated_at);
     `,
   },
 ];
