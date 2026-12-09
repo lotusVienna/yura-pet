@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 
-const roots = ["src/modules/ai", "src/modules"];
-const out = join(tmpdir(), "yura-tests");
+const roots = ["src/modules/ai", "src/modules", "src/modules/chatHistory"];
+const out = join(process.cwd(), ".tmp-tests");
 mkdirSync(out, { recursive: true });
 let failed = 0;
 const seen = new Set();
@@ -16,8 +16,16 @@ for (const dir of roots) {
     if (seen.has(entry)) continue;
     seen.add(entry);
     const outfile = join(out, f.replace(".ts", ".mjs"));
-    await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", outfile, logLevel: "error" });
-    const r = spawnSync(process.execPath, [outfile], { encoding: "utf8" });
+    await build({
+      entryPoints: [entry],
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      outfile,
+      external: ["sql.js", "sql.js/dist/sql-asm.js"],
+      logLevel: "error",
+    });
+    const r = spawnSync(process.execPath, [outfile], { encoding: "utf8", cwd: process.cwd() });
     const pass = (r.stdout.match(/^PASS/gm) || []).length;
     console.log(`${r.status === 0 ? "OK  " : "FAIL"} ${entry} (PASS lines: ${pass})`);
     if (r.status !== 0) { failed++; console.log(r.stdout, r.stderr); }

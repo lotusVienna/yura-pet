@@ -1,25 +1,23 @@
-# Yura Pet v3 Phase 2.2.9
+# Yura Pet v3 Phase 2.3.1
 
-设置面板 UI 与远程 Ollama 诊断。
+SQLite 聊天历史数据层。
 
-## 本阶段修改
+## 本阶段实现
 
-- 设置面板限制在窗口可视区域内，内容内部垂直滚动
-- Ollama 与桌宠设置分组；CSP 提示紧凑
-- 诊断信息增加：location.origin、protocol、Base URL、请求路径、耗时、错误名称与完整信息
-- 连接测试区分：CSP 拒绝、网络错误、超时、HTTP 非 2xx、JSON 解析失败
-- 不放宽 CSP，不修改 AI 核心请求生命周期
+- `conversations` / `messages` 表，外键，索引
+- 版本化迁移（schema_version）
+- 创建、列表、重命名、删除会话
+- 保存消息、更新状态、按会话读取
+- 导出/导入字节（供后续重启恢复使用）
+- 真实 sql.js SQLite 测试
 
-## CORS 建议
+## 尚未实现（后续子阶段）
 
-请在设置面板查看 `location.origin`，然后在 Ubuntu Ollama 配置：
+- 接入 ChatService 自动保存（2.3.2）
+- 会话 UI（2.3.3）
+- 启动恢复与上下文（2.3.4）
+- 异常与实机验收（2.3.5）
 
-```
-OLLAMA_ORIGINS=<上方显示的 origin>
-```
+## 未修改
 
-不要使用 `*`。
-
-## 未进行真实远程连接测试
-
-当前 Linux 环境无法访问用户局域网。
+ChatService、OllamaProvider、NDJSON、请求生命周期、桌宠 UI。
