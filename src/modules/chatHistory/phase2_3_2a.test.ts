@@ -13,8 +13,9 @@ function assert(cond: boolean, msg: string): void {
 }
 
 class NodeFileAdapter {
-  constructor(filePath) {
+  constructor(filePath, options = {}) {
     this.filePath = filePath;
+    this.replaceImpl = options.replaceImpl || rename;
   }
   path() {
     return this.filePath;
@@ -39,8 +40,9 @@ class NodeFileAdapter {
     const tmp = `${this.filePath}.tmp`;
     try {
       await writeFile(tmp, bytes);
-      await rename(tmp, this.filePath);
+      await this.replaceImpl(tmp, this.filePath);
     } catch (err) {
+      await rm(tmp, { force: true, recursive: true }).catch(() => {});
       throw new Error(`写入数据库失败 ${this.filePath}: ${String(err)}`);
     }
   }
@@ -144,20 +146,23 @@ async function main(): Promise<void> {
     assert(writeFailed && kept === "ORIGINAL", "failed temp write keeps original");
     await rm(blockedTmp, { recursive: true, force: true });
 
-    // 替换失败时原数据库保持完整（tmp 不是可替换文件时 rename 失败，不删除目标）
+    // 替换失败时原数据库保持完整：故障注入，不修改原文件，不依赖目录重命名
     const lockedDb = join(dir, "locked.sqlite");
     await writeFile(lockedDb, "SAFE");
     const lockedTmp = `${lockedDb}.tmp`;
-    await mkdir(lockedTmp);
+    const failingAdapter = new NodeFileAdapter(lockedDb, {
+      replaceImpl: async () => {
+        throw new Error("模拟替换失败");
+      },
+    });
     let replaceFailed = false;
     try {
-      await rename(lockedTmp, lockedDb);
-    } catch {
-      replaceFailed = true;
+      await failingAdapter.write(new TextEncoder().encode("NEW"));
+    } catch (err) {
+      replaceFailed = String(err).includes("写入数据库失败") && String(err).includes("模拟替换失败");
     }
     const safe = await readFile(lockedDb, "utf8");
-    assert(replaceFailed && safe === "SAFE", "failed replace keeps original");
-    await rm(lockedTmp, { recursive: true, force: true });
+    assert(replaceFailed && safe === "SAFE" && !existsSync(lockedTmp), "failed replace keeps original and cleans temp");
 
     // 并发 flush 串行化：写入不重叠，最终内容是最新状态
     const seqPath = join(dir, "seq.sqlite");
