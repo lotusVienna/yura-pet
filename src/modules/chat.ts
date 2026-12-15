@@ -2,8 +2,29 @@ import { ChatService } from "./ai/chatService";
 import { OllamaProvider, isEmbeddingModel } from "./ai/ollamaProvider";
 import { loadOllamaConfig, saveOllamaConfig } from "./ai/ollamaConfig";
 import type { ChatHistoryBridge } from "./chatHistory/bridge";
+import type { ChatHistoryMessage } from "./chatHistory/store";
 
 export type HistoryAttachState = "initializing" | "available" | "unavailable";
+export type RestoreState = "not-started" | "restoring" | "restored" | "failed";
+
+const LAST_CONVERSATION_KEY = "yura-last-conversation-id";
+
+function readLastConversationId(): string | null {
+  try {
+    const raw = localStorage.getItem(LAST_CONVERSATION_KEY);
+    return raw && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastConversationId(id: string): void {
+  try {
+    localStorage.setItem(LAST_CONVERSATION_KEY, id);
+  } catch {
+    /* 写入失败不影响恢复 */
+  }
+}
 
 export class HistoryAttach {
   state: HistoryAttachState = "initializing";
@@ -75,6 +96,13 @@ export class ChatPanel {
   private historyBridge: ChatHistoryBridge | null = null;
   private historyAttach = new HistoryAttach();
   private activePersistRequestId: string | null = null;
+  private restoreState: RestoreState = "not-started";
+  private restorePromise: Promise<void> | null = null;
+  private restoreGen = 0;
+  /** hide/destroy 递增，用于阻止恢复过程中的迟到 DOM 更新。 */
+  private uiEpoch = 0;
+  /** 本次发送已创建气泡后，后续恢复重试不得清空或覆盖。 */
+  private sendBubblesCreated = false;
 
   constructor(service?: ChatService, elements?: ChatPanelElements) {
     const cfg = loadOllamaConfig();
@@ -122,6 +150,11 @@ export class ChatPanel {
     bridge.setWarningHandler((message) => {
       if (!this.destroyed) this.append("system", `持久化异常：${message}。最终状态仍会尝试保存，当前未确认保存成功。`);
     });
+    if (bridge.isAvailable()) {
+      void this.restoreHistoryOnce();
+    } else {
+      this.restoreState = "failed";
+    }
   }
 
   markHistoryUnavailable(err: unknown): void {
@@ -137,6 +170,34 @@ export class ChatPanel {
     return this.activePersistRequestId;
   }
 
+  getRestoreState(): RestoreState {
+    return this.restoreState;
+  }
+
+  /**
+   * 启动后只读恢复。同一时刻只有一个恢复 Promise。
+   * restored 后不再执行；failed 允许重试并创建新 Promise。
+   * 不调用 beginTurn / finishTurn / noteChunk / send。
+   */
+  restoreHistoryOnce(): Promise<void> {
+    if (this.restoreState === "restored") return Promise.resolve();
+    if (this.restoreState === "restoring" && this.restorePromise) return this.restorePromise;
+    if (!this.historyBridge?.isAvailable()) {
+      this.restoreState = "failed";
+      this.restorePromise = null;
+      return Promise.resolve();
+    }
+    const gen = ++this.restoreGen;
+    this.restoreState = "restoring";
+    const task = this.doRestore(gen).finally(() => {
+      if (this.restoreGen === gen && this.restoreState === "failed") {
+        this.restorePromise = null;
+      }
+    });
+    this.restorePromise = task;
+    return task;
+  }
+
   async show(): Promise<void> {
     if (this.destroyed) return;
     this.panel.classList.remove("hidden");
@@ -148,6 +209,7 @@ export class ChatPanel {
     if (this.destroyed) return;
     // 使等待 Bridge 的 in-flight handleSend 失效，避免关闭面板后迟到发送
     this.uiGeneration++;
+    this.uiEpoch++;
     if (this.activePersistRequestId && this.historyBridge?.isAvailable()) {
       void this.finishPersist(this.activePersistRequestId, "cancelled", this.pendingText);
     }
@@ -228,12 +290,9 @@ export class ChatPanel {
     }
     const previousId = this.activePersistRequestId;
     const previousText = this.pendingText;
-    this.append("user", text);
     this.input.value = "";
 
     const gen = ++this.uiGeneration;
-    this.currentBubble = this.createBubble("assistant", "");
-    this.pendingText = "";
     const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const isMine = () => !this.destroyed && this.uiGeneration === gen;
     let persistStarted = false;
@@ -247,6 +306,18 @@ export class ChatPanel {
     if (!isMine()) {
       return;
     }
+
+    // 恢复未完成时先等待，再创建气泡，避免 clearHistoryDisplay 清掉本次发送
+    if (this.restorePromise) {
+      await this.restorePromise;
+      if (!isMine()) return;
+    }
+
+    if (!isMine()) return;
+    this.append("user", text);
+    this.currentBubble = this.createBubble("assistant", "");
+    this.pendingText = "";
+    this.sendBubblesCreated = true;
 
     if (this.historyAttach.state !== "available" || !this.historyBridge?.isAvailable()) {
       this.append("system", "聊天历史不可用，本次不会保存");
@@ -342,6 +413,110 @@ export class ChatPanel {
     }
   }
 
+  private async doRestore(gen: number): Promise<void> {
+    const applyEpoch = this.uiEpoch;
+    const isCurrent = () => gen === this.restoreGen && !this.destroyed;
+    try {
+      if (!isCurrent() || !this.historyBridge?.isAvailable()) {
+        if (gen === this.restoreGen) this.restoreState = "failed";
+        return;
+      }
+      // 让出一次，使 hide/destroy/send 能在恢复应用前插入
+      await Promise.resolve();
+      if (!isCurrent() || !this.historyBridge?.isAvailable()) {
+        if (gen === this.restoreGen) this.restoreState = "failed";
+        return;
+      }
+      const bridge = this.historyBridge;
+      let target = null as ReturnType<ChatHistoryBridge["getLatestConversation"]>;
+      const lastId = readLastConversationId();
+      if (lastId) {
+        try {
+          target = bridge.getConversationById(lastId);
+        } catch {
+          target = null;
+        }
+      }
+      if (!target) {
+        try {
+          target = bridge.getLatestConversation();
+        } catch (err) {
+          if (isCurrent()) this.append("system", `历史读取失败：${String(err)}`);
+          if (gen === this.restoreGen) this.restoreState = "failed";
+          return;
+        }
+      }
+      if (!isCurrent()) return;
+      if (!target) {
+        if (this.uiEpoch === applyEpoch && !this.sendBubblesCreated) this.clearHistoryDisplay();
+        if (gen === this.restoreGen) this.restoreState = "restored";
+        return;
+      }
+      let raw: ChatHistoryMessage[];
+      try {
+        raw = bridge.getRawHistory(target.id);
+      } catch (err) {
+        if (isCurrent()) this.append("system", `历史读取失败：${String(err)}`);
+        if (gen === this.restoreGen) this.restoreState = "failed";
+        return;
+      }
+      if (!isCurrent()) return;
+      const context = bridge.getContextMessages(target.id);
+      // 用户已创建发送气泡时，不清空，也不覆盖已有上下文
+      const userStarted = this.sendBubblesCreated;
+      if (this.uiEpoch === applyEpoch && !userStarted) {
+        this.clearHistoryDisplay();
+        this.renderHistory(raw);
+      }
+      const hasActive = typeof this.service.hasActiveRequest === "function" && this.service.hasActiveRequest();
+      if (!hasActive && !userStarted && typeof this.service.loadHistory === "function") {
+        try {
+          this.service.loadHistory(context);
+        } catch {
+          /* 请求进行中或装载被拒，安全放弃 */
+        }
+      }
+      if (!isCurrent()) return;
+      writeLastConversationId(target.id);
+      this.restoreState = "restored";
+    } catch (err) {
+      if (gen === this.restoreGen) this.restoreState = "failed";
+      if (isCurrent()) {
+        try {
+          this.append("system", `历史恢复失败：${String(err)}`);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  private clearHistoryDisplay(): void {
+    if (!this.log || this.destroyed) return;
+    if (typeof this.log.innerHTML === "string") {
+      this.log.innerHTML = "";
+    }
+    const log = this.log as HTMLElement & { replaceChildren?: () => void; firstChild?: ChildNode | null; removeChild?: (n: ChildNode) => void };
+    if (typeof log.replaceChildren === "function") {
+      log.replaceChildren();
+    } else if (typeof log.removeChild === "function") {
+      while (log.firstChild) log.removeChild(log.firstChild);
+    }
+  }
+
+  /** 只渲染原始历史，不触发任何保存或请求。 */
+  renderHistory(messages: ChatHistoryMessage[]): void {
+    if (this.destroyed) return;
+    for (const msg of messages) {
+      let text = msg.content ?? "";
+      if (msg.status === "cancelled") text = `${text} [已停止]`;
+      else if (msg.status === "error") text = `${text} [失败]`;
+      else if (msg.status === "pending") text = `${text} [中断]`;
+      const role = msg.role === "system" || msg.role === "user" || msg.role === "assistant" ? msg.role : "system";
+      this.createBubble(role, text);
+    }
+  }
+
   private scheduleFlush(): void {
     if (this.flushTimer !== null) return;
     this.flushTimer = window.setTimeout(() => {
@@ -379,6 +554,7 @@ export class ChatPanel {
     if (this.destroyed) return;
     this.destroyed = true;
     this.uiGeneration++;
+    this.uiEpoch++;
     if (this.activePersistRequestId && this.historyBridge?.isAvailable()) {
       void this.finishPersist(this.activePersistRequestId, "cancelled", this.pendingText);
     }
