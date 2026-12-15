@@ -3,6 +3,7 @@ import { OllamaProvider, isEmbeddingModel } from "./ai/ollamaProvider";
 import { loadOllamaConfig, saveOllamaConfig } from "./ai/ollamaConfig";
 import type { ChatHistoryBridge } from "./chatHistory/bridge";
 import type { ChatHistoryMessage } from "./chatHistory/store";
+import { SessionSwitchCoordinator, type SwitchState } from "./chatHistory/sessionSwitch";
 
 export type HistoryAttachState = "initializing" | "available" | "unavailable";
 export type RestoreState = "not-started" | "restoring" | "restored" | "failed";
@@ -103,6 +104,7 @@ export class ChatPanel {
   private uiEpoch = 0;
   /** 本次发送已创建气泡后，后续恢复重试不得清空或覆盖。 */
   private sendBubblesCreated = false;
+  private switcher: SessionSwitchCoordinator;
 
   constructor(service?: ChatService, elements?: ChatPanelElements) {
     const cfg = loadOllamaConfig();
@@ -142,6 +144,18 @@ export class ChatPanel {
     this.input?.addEventListener("keydown", this.onInputKey);
     this.closeBtn?.addEventListener("click", this.onCloseClick);
     this.modelSelect?.addEventListener("change", this.onModelChange);
+    this.switcher = new SessionSwitchCoordinator({
+      isDestroyed: () => this.destroyed,
+      getActiveRequestId: () => this.activePersistRequestId,
+      cancelActive: () => this.service.cancel("replace"),
+      finishCancelled: (requestId, content) => this.finishPersist(requestId, "cancelled", content),
+      getPendingText: () => this.pendingText,
+      loadConversation: (id, generation) => this.loadConversation(id, generation),
+      onSwitchStart: () => {
+        this.uiGeneration++;
+        this.uiEpoch++;
+      },
+    });
   }
 
   setHistoryBridge(bridge: ChatHistoryBridge): void {
@@ -172,6 +186,79 @@ export class ChatPanel {
 
   getRestoreState(): RestoreState {
     return this.restoreState;
+  }
+
+  getSwitchState(): SwitchState {
+    return this.switcher.getState();
+  }
+
+  getActiveConversationId(): string | null {
+    return this.historyBridge?.getActiveConversationId() ?? null;
+  }
+
+  /**
+   * 切换到已有会话。快速连续调用只应用最后一次。
+   * 不制作列表 UI；供后续 UI 和测试调用。
+   */
+  switchConversation(conversationId: string): Promise<boolean> {
+    if (this.destroyed || !this.historyBridge?.isAvailable()) return Promise.resolve(false);
+    if (!this.historyBridge.getConversationById(conversationId)) return Promise.resolve(false);
+    return this.switcher.requestSwitch(conversationId);
+  }
+
+  /**
+   * 独立会话装载。只有 generation 仍是最新时才原子提交 UI 与 AI 上下文。
+   * 失败不改活动会话。不调用 beginTurn / finishTurn / send。
+   */
+  async loadConversation(conversationId: string, generation: number): Promise<boolean> {
+    const bridge = this.historyBridge;
+    if (!bridge?.isAvailable() || this.destroyed) return false;
+    if (generation !== this.switcher.getGeneration()) return false;
+    if (!bridge.getConversationById(conversationId)) return false;
+    let raw: ChatHistoryMessage[];
+    let context: ReturnType<ChatHistoryBridge["getContextMessages"]>;
+    try {
+      raw = bridge.getRawHistory(conversationId);
+      context = bridge.getContextMessages(conversationId);
+    } catch {
+      return false;
+    }
+    if (generation !== this.switcher.getGeneration() || this.destroyed) return false;
+    const previousId = bridge.getActiveConversationId();
+    this.clearHistoryDisplay();
+    this.renderHistory(raw);
+    let historyOk = true;
+    if (typeof this.service.loadHistory === "function") {
+      try {
+        this.service.loadHistory(context);
+      } catch {
+        historyOk = false;
+      }
+    }
+    if (!historyOk) {
+      this.clearHistoryDisplay();
+      if (previousId && bridge.getConversationById(previousId)) {
+        try {
+          this.renderHistory(bridge.getRawHistory(previousId));
+          this.service.loadHistory?.(bridge.getContextMessages(previousId));
+        } catch {
+          /* 回滚失败则进入可观察失败，活动会话不变 */
+        }
+      } else if (typeof this.service.loadHistory === "function") {
+        try {
+          this.service.loadHistory([]);
+        } catch {
+          /* 空上下文回滚失败也不改活动会话 */
+        }
+      }
+      return false;
+    }
+    if (!bridge.setActiveConversation(conversationId)) return false;
+    writeLastConversationId(conversationId);
+    this.currentBubble = null;
+    this.sendBubblesCreated = false;
+    this.pendingText = "";
+    return true;
   }
 
   /**
@@ -313,6 +400,11 @@ export class ChatPanel {
       if (!isMine()) return;
     }
 
+    if (this.switcher.isBusy()) {
+      await this.switcher.waitIdle();
+      if (!isMine()) return;
+    }
+
     if (!isMine()) return;
     this.append("user", text);
     this.currentBubble = this.createBubble("assistant", "");
@@ -336,6 +428,7 @@ export class ChatPanel {
         userText: text,
         provider: this.service.getProvider().id,
         model: this.service.getModel(),
+        conversationId: this.historyBridge.getActiveConversationId() ?? undefined,
       });
       if (!isMine()) {
         if (saved.ok) {
@@ -478,6 +571,7 @@ export class ChatPanel {
       }
       if (!isCurrent()) return;
       writeLastConversationId(target.id);
+      bridge.setActiveConversation(target.id);
       this.restoreState = "restored";
     } catch (err) {
       if (gen === this.restoreGen) this.restoreState = "failed";

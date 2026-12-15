@@ -29,6 +29,8 @@ export class ChatHistoryBridge {
   private lastError: unknown = null;
   private streamError: string | null = null;
   private conversationId: string | null = null;
+  /** 显式设置过活动会话后，空活动不得再偷偷回退到最新会话。 */
+  private activeExplicit = false;
   private turns = new Map<string, TurnState>();
   private streamFlushMs = 1000;
   private warningHandler: ((message: string) => void) | null = null;
@@ -90,13 +92,56 @@ export class ChatHistoryBridge {
     return buildCompleteTurns(this.getConversationMessages(conversationId));
   }
 
-  /** user complete → assistant pending。两步都成功才返回 ok。 */
-  async beginTurn(input: { requestId: string; userText: string; provider?: string; model?: string; now?: number }): Promise<{ ok: boolean; error?: string }> {
+  getActiveConversationId(): string | null {
+    return this.conversationId;
+  }
+
+  /** 显式设置活动会话。不存在的 id 拒绝，不回退。null 表示空状态。 */
+  setActiveConversation(id: string | null): boolean {
+    if (id === null) {
+      this.conversationId = null;
+      this.activeExplicit = true;
+      return true;
+    }
+    if (!this.getConversationById(id)) return false;
+    this.conversationId = id;
+    this.activeExplicit = true;
+    return true;
+  }
+
+  getTurnConversationId(requestId: string): string | null {
+    return this.turns.get(requestId)?.conversationId ?? null;
+  }
+
+  async createConversation(input: { id: string; title?: string; provider?: string; model?: string; now?: number }): Promise<{ ok: boolean; id?: string; error?: string }> {
+    try {
+      const id = input.id;
+      if (!id || this.getConversationById(id)) return { ok: false, error: "会话 id 无效或已存在" };
+      await this.writeStore().createSession({
+        id,
+        title: input.title ?? "新会话",
+        provider: input.provider ?? "ollama",
+        model: input.model ?? "",
+        now: input.now,
+      });
+      return { ok: true, id };
+    } catch (err) {
+      return { ok: false, error: String(err) };
+    }
+  }
+
+  /** user complete → assistant pending。两步都成功才返回 ok。
+   * 显式 conversationId 不存在则拒绝，不回退。
+   * turn 绑定创建时的 conversationId，后续切换不影响该 turn 的写入目标。
+   */
+  async beginTurn(input: { requestId: string; userText: string; provider?: string; model?: string; now?: number; conversationId?: string }): Promise<{ ok: boolean; error?: string }> {
     if (!input.requestId || input.requestId.includes(" ") || input.requestId.includes("/")) {
       return { ok: false, error: "requestId 无效" };
     }
     try {
-      const conversationId = await this.ensureConversation(input.provider ?? "ollama", input.model ?? "");
+      const resolved = await this.resolveConversation(input.conversationId, input.provider ?? "ollama", input.model ?? "");
+      if ("error" in resolved) return { ok: false, error: resolved.error };
+      const conversationId = resolved.id;
       const now = input.now ?? Date.now();
       const userId = `u-${input.requestId}`;
       const assistantId = `a-${input.requestId}`;
@@ -227,6 +272,24 @@ export class ChatHistoryBridge {
     }
     if (!this.store) return;
     await this.store.close();
+  }
+
+  private async resolveConversation(explicit: string | undefined, provider: string, model: string): Promise<{ id: string } | { error: string }> {
+    if (explicit !== undefined) {
+      if (!explicit || !this.getConversationById(explicit)) return { error: "会话不存在" };
+      return { id: explicit };
+    }
+    if (this.conversationId) {
+      if (!this.getConversationById(this.conversationId)) return { error: "活动会话不存在" };
+      return { id: this.conversationId };
+    }
+    if (this.activeExplicit) {
+      const id = `conv-${Date.now()}`;
+      await this.writeStore().createSession({ id, title: "新会话", provider, model });
+      this.conversationId = id;
+      return { id };
+    }
+    return { id: await this.ensureConversation(provider, model) };
   }
 
   private async ensureConversation(provider: string, model: string): Promise<string> {
