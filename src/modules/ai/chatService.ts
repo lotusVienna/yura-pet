@@ -54,6 +54,24 @@ export class ChatService {
     return this.provider;
   }
 
+  hasActiveRequest(): boolean {
+    return this.currentInternalId !== null;
+  }
+
+  /** 替换内存历史。只接受已校验的 user/assistant。请求进行中时拒绝。 */
+  loadHistory(messages: AIMessage[]): void {
+    if (this.currentInternalId) {
+      throw new Error("请求进行中，拒绝装载历史");
+    }
+    this.history = messages
+      .filter((msg) => msg.role === "user" || msg.role === "assistant")
+      .map((msg) => ({ role: msg.role, content: msg.content }));
+  }
+
+  getHistory(): AIMessage[] {
+    return this.history.map((msg) => ({ role: msg.role, content: msg.content }));
+  }
+
   cancel(reason: CancelReason = "user"): void {
     if (!this.currentInternalId) return;
     const id = this.currentInternalId;

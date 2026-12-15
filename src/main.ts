@@ -7,6 +7,8 @@ import { listen } from "@tauri-apps/api/event";
 import { petState } from "./modules/state";
 import { AnimationController } from "./modules/animation";
 import { ChatPanel } from "./modules/chat";
+import { ChatHistoryBridge } from "./modules/chatHistory/bridge";
+import { TauriFileAdapter } from "./modules/chatHistory/persistence";
 import { characterManager } from "./modules/character";
 import { agentBus, applyAgentEvent } from "./modules/agent";
 import type { PetState } from "./types";
@@ -24,6 +26,17 @@ const settingsEl = document.getElementById("settings-panel") as HTMLElement;
 
 const anim = new AnimationController(spriteEl);
 const chat = new ChatPanel();
+void ChatHistoryBridge.open(new TauriFileAdapter()).then((bridge) => {
+  if (destroyed) {
+    void bridge.close();
+    return;
+  }
+  chat.setHistoryBridge(bridge);
+  if (!bridge.isAvailable()) console.error("聊天历史不可用:", bridge.getError());
+}).catch((err) => {
+  console.error("聊天历史初始化失败:", err);
+  if (!destroyed) chat.markHistoryUnavailable(err);
+});
 
 let bubbleTimer: number | null = null;
 let clickTimer: number | null = null;

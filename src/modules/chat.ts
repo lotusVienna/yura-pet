@@ -1,11 +1,54 @@
 import { ChatService } from "./ai/chatService";
 import { OllamaProvider, isEmbeddingModel } from "./ai/ollamaProvider";
 import { loadOllamaConfig, saveOllamaConfig } from "./ai/ollamaConfig";
+import type { ChatHistoryBridge } from "./chatHistory/bridge";
+
+export type HistoryAttachState = "initializing" | "available" | "unavailable";
+
+export class HistoryAttach {
+  state: HistoryAttachState = "initializing";
+  bridge: ChatHistoryBridge | null = null;
+  error: unknown = null;
+  private resolveReady!: () => void;
+  readonly ready: Promise<void>;
+
+  constructor() {
+    this.ready = new Promise((resolve) => {
+      this.resolveReady = resolve;
+    });
+  }
+
+  attach(bridge: ChatHistoryBridge): void {
+    if (this.state !== "initializing") return;
+    this.bridge = bridge;
+    this.state = bridge.isAvailable() ? "available" : "unavailable";
+    this.error = bridge.isAvailable() ? null : bridge.getError();
+    this.resolveReady();
+  }
+
+  fail(err: unknown): void {
+    if (this.state !== "initializing") return;
+    this.error = err;
+    this.state = "unavailable";
+    this.resolveReady();
+  }
+}
 
 export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   timestamp: number;
+}
+
+export interface ChatPanelElements {
+  panel?: HTMLElement;
+  log?: HTMLElement;
+  input?: HTMLInputElement;
+  sendBtn?: HTMLElement | null;
+  stopBtn?: HTMLElement | null;
+  closeBtn?: HTMLElement | null;
+  modelSelect?: HTMLSelectElement | null;
+  statusEl?: HTMLElement | null;
 }
 
 export class ChatPanel {
@@ -29,20 +72,23 @@ export class ChatPanel {
   private flushTimer: number | null = null;
   private pendingText = "";
   private uiGeneration = 0;
+  private historyBridge: ChatHistoryBridge | null = null;
+  private historyAttach = new HistoryAttach();
+  private activePersistRequestId: string | null = null;
 
-  constructor(service?: ChatService) {
+  constructor(service?: ChatService, elements?: ChatPanelElements) {
     const cfg = loadOllamaConfig();
     const provider = new OllamaProvider(cfg.baseUrl);
     this.service = service ?? new ChatService(provider, cfg.model || "llama3.2");
     if (cfg.model) this.service.setModel(cfg.model);
-    this.panel = document.getElementById("chat-panel") as HTMLElement;
-    this.log = document.getElementById("chat-log") as HTMLElement;
-    this.input = document.getElementById("chat-input") as HTMLInputElement;
-    this.sendBtn = document.getElementById("chat-send");
-    this.stopBtn = document.getElementById("chat-stop");
-    this.closeBtn = document.getElementById("chat-close");
-    this.modelSelect = document.getElementById("chat-model") as HTMLSelectElement | null;
-    this.statusEl = document.getElementById("chat-status");
+    this.panel = elements?.panel ?? (document.getElementById("chat-panel") as HTMLElement);
+    this.log = elements?.log ?? (document.getElementById("chat-log") as HTMLElement);
+    this.input = elements?.input ?? (document.getElementById("chat-input") as HTMLInputElement);
+    this.sendBtn = elements?.sendBtn ?? document.getElementById("chat-send");
+    this.stopBtn = elements?.stopBtn ?? document.getElementById("chat-stop");
+    this.closeBtn = elements?.closeBtn ?? document.getElementById("chat-close");
+    this.modelSelect = elements?.modelSelect ?? (document.getElementById("chat-model") as HTMLSelectElement | null);
+    this.statusEl = elements?.statusEl ?? document.getElementById("chat-status");
 
     this.onSendClick = () => this.handleSend();
     this.onStopClick = () => this.service.cancel("user");
@@ -70,6 +116,27 @@ export class ChatPanel {
     this.modelSelect?.addEventListener("change", this.onModelChange);
   }
 
+  setHistoryBridge(bridge: ChatHistoryBridge): void {
+    this.historyAttach.attach(bridge);
+    this.historyBridge = this.historyAttach.bridge;
+    bridge.setWarningHandler((message) => {
+      if (!this.destroyed) this.append("system", `持久化异常：${message}。最终状态仍会尝试保存，当前未确认保存成功。`);
+    });
+  }
+
+  markHistoryUnavailable(err: unknown): void {
+    this.historyAttach.fail(err);
+  }
+
+  getHistoryState(): HistoryAttachState {
+    return this.historyAttach.state;
+  }
+
+  /** 供测试验证活动持久化请求关联，不暴露可变内部状态。 */
+  getActivePersistRequestId(): string | null {
+    return this.activePersistRequestId;
+  }
+
   async show(): Promise<void> {
     if (this.destroyed) return;
     this.panel.classList.remove("hidden");
@@ -79,6 +146,11 @@ export class ChatPanel {
 
   hide(): void {
     if (this.destroyed) return;
+    // 使等待 Bridge 的 in-flight handleSend 失效，避免关闭面板后迟到发送
+    this.uiGeneration++;
+    if (this.activePersistRequestId && this.historyBridge?.isAvailable()) {
+      void this.finishPersist(this.activePersistRequestId, "cancelled", this.pendingText);
+    }
     this.service.cancel("close");
     this.panel.classList.add("hidden");
     this.onClose?.();
@@ -154,6 +226,8 @@ export class ChatPanel {
       this.append("system", `模型 ${this.service.getModel()} 是 embedding 模型，不能用于聊天`);
       return;
     }
+    const previousId = this.activePersistRequestId;
+    const previousText = this.pendingText;
     this.append("user", text);
     this.input.value = "";
 
@@ -161,8 +235,67 @@ export class ChatPanel {
     this.currentBubble = this.createBubble("assistant", "");
     this.pendingText = "";
     const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-
     const isMine = () => !this.destroyed && this.uiGeneration === gen;
+    let persistStarted = false;
+
+    if (this.historyAttach.state === "initializing") {
+      await this.historyAttach.ready;
+      this.historyBridge = this.historyAttach.bridge;
+    }
+
+    // Bridge 等待结束后必须重新校验：关闭面板、销毁、连续发送、替换
+    if (!isMine()) {
+      return;
+    }
+
+    if (this.historyAttach.state !== "available" || !this.historyBridge?.isAvailable()) {
+      this.append("system", "聊天历史不可用，本次不会保存");
+    } else {
+      if (previousId) {
+        const cancelledOk = await this.finishPersist(previousId, "cancelled", previousText);
+        if (!isMine()) return;
+        if (!cancelledOk) {
+          // 旧请求终态未成功落盘：不得启动新请求，不得覆盖活动关联
+          this.append("system", "旧请求终态保存失败，本次未发送。请稍后重试或检查数据库。");
+          return;
+        }
+      }
+      const saved = await this.historyBridge.beginTurn({
+        requestId,
+        userText: text,
+        provider: this.service.getProvider().id,
+        model: this.service.getModel(),
+      });
+      if (!isMine()) {
+        if (saved.ok) {
+          // 已建立持久化轮次，必须落到终态，避免永久 pending
+          try {
+            await this.historyBridge.finishTurn(requestId, "cancelled", "");
+          } catch {
+            /* 尽力取消 */
+          }
+        }
+        return;
+      }
+      if (!saved.ok) {
+        this.append("system", `聊天历史保存失败，本次未发送：${saved.error ?? ""}`);
+        return;
+      }
+      this.activePersistRequestId = requestId;
+      persistStarted = true;
+    }
+
+    if (!isMine()) {
+      if (persistStarted && this.historyBridge) {
+        try {
+          await this.historyBridge.finishTurn(requestId, "cancelled", "");
+        } catch {
+          /* 尽力取消 */
+        }
+        if (this.activePersistRequestId === requestId) this.activePersistRequestId = null;
+      }
+      return;
+    }
 
     await this.service.send(text, {
       requestId,
@@ -170,22 +303,43 @@ export class ChatPanel {
         if (!isMine()) return;
         this.pendingText = full;
         this.scheduleFlush();
+        if (this.activePersistRequestId === requestId) this.historyBridge?.noteChunk(requestId, full);
       },
-      onDone: () => {
+      onDone: (full) => {
         if (!isMine()) return;
         this.flush();
+        if (this.activePersistRequestId === requestId) void this.finishPersist(requestId, "complete", full);
       },
       onError: (err) => {
         if (!isMine()) return;
         this.flush();
+        if (this.activePersistRequestId === requestId) void this.finishPersist(requestId, "error", this.pendingText);
         this.append("system", `错误：${err.message}`);
       },
       onCancel: () => {
         if (!isMine()) return;
         this.flush();
+        if (this.activePersistRequestId === requestId) void this.finishPersist(requestId, "cancelled", this.pendingText);
         this.append("system", "已停止生成");
       },
     });
+  }
+
+  private async finishPersist(requestId: string, status: "complete" | "cancelled" | "error", content: string): Promise<boolean> {
+    if (!this.historyBridge) return false;
+    // 允许 hide/onCancel 与其他路径并发；以 bridge 幂等为准，不因 active 不一致而跳过已登记轮次
+    try {
+      const ok = await this.historyBridge.finishTurn(requestId, status, content);
+      // 只有确认终态写入成功才清除关联；失败保留以便重试
+      if (ok && this.activePersistRequestId === requestId) {
+        this.activePersistRequestId = null;
+      }
+      if (!ok && !this.destroyed) this.append("system", "终态保存未确认成功");
+      return ok;
+    } catch (err) {
+      if (!this.destroyed) this.append("system", `终态保存失败：${String(err)}`);
+      return false;
+    }
   }
 
   private scheduleFlush(): void {
@@ -224,6 +378,10 @@ export class ChatPanel {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.uiGeneration++;
+    if (this.activePersistRequestId && this.historyBridge?.isAvailable()) {
+      void this.finishPersist(this.activePersistRequestId, "cancelled", this.pendingText);
+    }
     this.service.cancel("destroy");
     if (this.flushTimer !== null) clearTimeout(this.flushTimer);
     this.sendBtn?.removeEventListener("click", this.onSendClick);
