@@ -79,6 +79,18 @@
         <span id="chat-status">未连接</span>
         <select id="chat-model" class="no-drag"></select>
       </div>
+      <div class="chat-session-bar">
+        <button id="chat-new" class="no-drag" title="新建会话">＋ 新建</button>
+        <button id="chat-sessions-toggle" class="no-drag" title="会话列表">会话 ▾</button>
+        <span id="chat-session-title" class="chat-session-title">新会话</span>
+      </div>
+      <div id="chat-session-panel" class="chat-session-panel hidden no-drag">
+        <div id="chat-session-list" class="chat-session-list"></div>
+      </div>
+      <div id="chat-empty" class="chat-empty hidden">
+        <p>还没有会话</p>
+        <button id="chat-empty-new" class="no-drag">＋ 新建会话</button>
+      </div>
       <div id="chat-log" class="chat-log"></div>
       <div class="chat-input-row">
         <input id="chat-input" class="no-drag" placeholder="输入消息..." />

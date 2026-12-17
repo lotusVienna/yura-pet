@@ -27,6 +27,40 @@ function writeLastConversationId(id: string): void {
   }
 }
 
+function removeLastConversationId(): void {
+  try {
+    localStorage.removeItem(LAST_CONVERSATION_KEY);
+  } catch {
+    /* 清除失败不影响功能 */
+  }
+}
+
+const DEFAULT_CONVERSATION_TITLE = "新会话";
+
+export interface SessionListItem {
+  id: string;
+  title: string;
+  preview: string;
+  updatedAt: number;
+  active: boolean;
+}
+
+/** 今天显示 HH:MM，其他日期显示 MM-DD。 */
+export function formatSessionTime(ts: number, now: number = Date.now()): string {
+  if (!Number.isFinite(ts)) return "";
+  const d = new Date(ts);
+  const n = new Date(now);
+  const two = (v: number) => String(v).padStart(2, "0");
+  if (d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()) {
+    return `${two(d.getHours())}:${two(d.getMinutes())}`;
+  }
+  return `${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+}
+
+function newConversationId(): string {
+  return `conv-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export class HistoryAttach {
   state: HistoryAttachState = "initializing";
   bridge: ChatHistoryBridge | null = null;
@@ -71,6 +105,13 @@ export interface ChatPanelElements {
   closeBtn?: HTMLElement | null;
   modelSelect?: HTMLSelectElement | null;
   statusEl?: HTMLElement | null;
+  newBtn?: HTMLElement | null;
+  sessionToggleBtn?: HTMLElement | null;
+  sessionPanel?: HTMLElement | null;
+  sessionList?: HTMLElement | null;
+  sessionTitleEl?: HTMLElement | null;
+  emptyEl?: HTMLElement | null;
+  emptyNewBtn?: HTMLElement | null;
 }
 
 export class ChatPanel {
@@ -105,6 +146,22 @@ export class ChatPanel {
   /** 本次发送已创建气泡后，后续恢复重试不得清空或覆盖。 */
   private sendBubblesCreated = false;
   private switcher: SessionSwitchCoordinator;
+  private newBtn: HTMLElement | null;
+  private sessionToggleBtn: HTMLElement | null;
+  private sessionPanel: HTMLElement | null;
+  private sessionList: HTMLElement | null;
+  private sessionTitleEl: HTMLElement | null;
+  private emptyEl: HTMLElement | null;
+  private emptyNewBtn: HTMLElement | null;
+  private onNewClick: () => void;
+  private onToggleSessions: () => void;
+  /** 删除最后一个会话后进入空状态：不自动创建会话，发送被禁用。 */
+  private emptyState = false;
+  private sessionListModel: SessionListItem[] = [];
+  /** 新建 / 重命名 / 删除 串行执行。 */
+  private sessionOpTail: Promise<void> = Promise.resolve();
+  private sessionOpCount = 0;
+  private sessionOpWaiters: Array<() => void> = [];
 
   constructor(service?: ChatService, elements?: ChatPanelElements) {
     const cfg = loadOllamaConfig();
@@ -119,6 +176,15 @@ export class ChatPanel {
     this.closeBtn = elements?.closeBtn ?? document.getElementById("chat-close");
     this.modelSelect = elements?.modelSelect ?? (document.getElementById("chat-model") as HTMLSelectElement | null);
     this.statusEl = elements?.statusEl ?? document.getElementById("chat-status");
+    this.newBtn = elements?.newBtn ?? document.getElementById("chat-new");
+    this.sessionToggleBtn = elements?.sessionToggleBtn ?? document.getElementById("chat-sessions-toggle");
+    this.sessionPanel = elements?.sessionPanel ?? document.getElementById("chat-session-panel");
+    this.sessionList = elements?.sessionList ?? document.getElementById("chat-session-list");
+    this.sessionTitleEl = elements?.sessionTitleEl ?? document.getElementById("chat-session-title");
+    this.emptyEl = elements?.emptyEl ?? document.getElementById("chat-empty");
+    this.emptyNewBtn = elements?.emptyNewBtn ?? document.getElementById("chat-empty-new");
+    this.onNewClick = () => void this.createNewConversation();
+    this.onToggleSessions = () => this.toggleSessionPanel();
 
     this.onSendClick = () => this.handleSend();
     this.onStopClick = () => this.service.cancel("user");
@@ -144,6 +210,9 @@ export class ChatPanel {
     this.input?.addEventListener("keydown", this.onInputKey);
     this.closeBtn?.addEventListener("click", this.onCloseClick);
     this.modelSelect?.addEventListener("change", this.onModelChange);
+    this.newBtn?.addEventListener("click", this.onNewClick);
+    this.emptyNewBtn?.addEventListener("click", this.onNewClick);
+    this.sessionToggleBtn?.addEventListener("click", this.onToggleSessions);
     this.switcher = new SessionSwitchCoordinator({
       isDestroyed: () => this.destroyed,
       getActiveRequestId: () => this.activePersistRequestId,
@@ -168,6 +237,7 @@ export class ChatPanel {
       void this.restoreHistoryOnce();
     } else {
       this.restoreState = "failed";
+      this.refreshSessionList();
     }
   }
 
@@ -258,7 +328,304 @@ export class ChatPanel {
     this.currentBubble = null;
     this.sendBubblesCreated = false;
     this.pendingText = "";
+    this.setEmptyState(false);
+    this.refreshSessionList();
     return true;
+  }
+
+  // ───────────── B.3.2 会话管理 ─────────────
+
+  isEmptyState(): boolean {
+    return this.emptyState;
+  }
+
+  /** 当前会话列表数据（updatedAt 倒序），供 UI 渲染与测试。 */
+  getSessionList(): SessionListItem[] {
+    return this.sessionListModel.map((item) => ({ ...item }));
+  }
+
+  /** 新建会话并切换过去。等待进行中的切换和其他会话操作结束；切换时取消并落盘活动请求。 */
+  createNewConversation(): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false);
+    return this.runSessionOp(async () => {
+      if (!(await this.prepareSessionOp())) return false;
+      const bridge = this.historyBridge;
+      if (!bridge?.isAvailable()) {
+        this.append("system", "聊天历史不可用，无法新建会话");
+        return false;
+      }
+      const created = await bridge.createConversation({
+        id: newConversationId(),
+        title: DEFAULT_CONVERSATION_TITLE,
+        provider: this.service.getProvider().id,
+        model: this.service.getModel(),
+      });
+      if (this.destroyed) return false;
+      if (!created.ok || !created.id) {
+        this.append("system", `新建会话失败：${created.error ?? ""}`);
+        this.refreshSessionList();
+        return false;
+      }
+      this.refreshSessionList();
+      const switched = await this.switchConversation(created.id);
+      if (this.destroyed) return false;
+      if (!switched) {
+        this.append("system", "新会话已创建，但切换失败，请在会话列表中手动切换");
+        return false;
+      }
+      this.closeSessionPanel();
+      this.input?.focus();
+      return true;
+    });
+  }
+
+  /** 重命名。失败时数据库与内存都保持旧名称（由 bridge 回滚保证）。 */
+  renameConversation(id: string, title: string): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false);
+    return this.runSessionOp(async () => {
+      if (!(await this.prepareSessionOp())) return false;
+      const bridge = this.historyBridge;
+      if (!bridge?.isAvailable()) return false;
+      const res = await bridge.renameConversation(id, title);
+      if (this.destroyed) return false;
+      if (!res.ok) this.append("system", `重命名失败：${res.error ?? ""}`);
+      this.refreshSessionList();
+      return res.ok;
+    });
+  }
+
+  /**
+   * 删除会话（不含确认对话框，确认在点击处理里）。
+   * 删除活动会话：先取消活动请求并确认终态落盘，失败则不删除；
+   * 删除后切到最近的剩余会话，没有剩余则进入空状态，不自动创建会话。
+   */
+  deleteConversation(id: string): Promise<boolean> {
+    if (this.destroyed) return Promise.resolve(false);
+    return this.runSessionOp(async () => {
+      if (!(await this.prepareSessionOp())) return false;
+      const bridge = this.historyBridge;
+      if (!bridge?.isAvailable()) return false;
+      if (!bridge.getConversationById(id)) {
+        this.refreshSessionList();
+        return false;
+      }
+      const wasActive = bridge.getActiveConversationId() === id;
+      if (wasActive && !(await this.cancelActiveRequestAndPersist())) {
+        this.append("system", "生成中的请求终态未能保存，会话未删除");
+        return false;
+      }
+      if (this.destroyed) return false;
+      const res = await bridge.deleteConversation(id);
+      if (this.destroyed) return false;
+      if (!res.ok) {
+        this.append("system", `删除失败：${res.error ?? ""}`);
+        this.refreshSessionList();
+        return false;
+      }
+      if (wasActive) {
+        let next: ReturnType<ChatHistoryBridge["getLatestConversation"]> = null;
+        try {
+          next = bridge.getLatestConversation();
+        } catch {
+          next = null;
+        }
+        const switched = next ? await this.switchConversation(next.id) : false;
+        if (!switched && !this.destroyed) await this.enterEmptyState();
+      }
+      this.refreshSessionList();
+      return true;
+    });
+  }
+
+  /** 进入空状态：清空 UI 与 AI 上下文，活动会话置空，禁止发送。不创建会话。 */
+  async enterEmptyState(): Promise<boolean> {
+    if (this.destroyed) return false;
+    if (!(await this.cancelActiveRequestAndPersist())) {
+      this.append("system", "生成中的请求终态未能保存，未进入空状态");
+      return false;
+    }
+    if (this.destroyed) return false;
+    this.uiGeneration++;
+    this.uiEpoch++;
+    this.clearHistoryDisplay();
+    try {
+      this.service.loadHistory?.([]);
+    } catch {
+      /* 请求已取消，装载空上下文失败时 UI 仍为空，下次装载会覆盖 */
+    }
+    try {
+      this.historyBridge?.setActiveConversation(null);
+    } catch {
+      /* ignore */
+    }
+    removeLastConversationId();
+    this.currentBubble = null;
+    this.pendingText = "";
+    this.sendBubblesCreated = false;
+    this.setEmptyState(true);
+    this.refreshSessionList();
+    return true;
+  }
+
+  /** 重新读取并渲染会话列表。销毁后不更新 DOM。 */
+  refreshSessionList(): void {
+    if (this.destroyed) return;
+    const bridge = this.historyBridge;
+    let model: SessionListItem[] = [];
+    let activeTitle = "";
+    if (bridge?.isAvailable()) {
+      try {
+        const activeId = bridge.getActiveConversationId();
+        model = bridge.listConversations().map((c) => {
+          let preview = "";
+          try {
+            preview = bridge.getConversationPreview(c.id);
+          } catch {
+            preview = "";
+          }
+          if (c.id === activeId) activeTitle = c.title;
+          return { id: c.id, title: c.title, preview, updatedAt: c.updatedAt, active: c.id === activeId };
+        });
+      } catch {
+        model = [];
+      }
+    }
+    this.sessionListModel = model;
+    if (this.sessionTitleEl) this.sessionTitleEl.textContent = activeTitle || (this.emptyState ? "无会话" : "新会话");
+    this.renderSessionList();
+  }
+
+  private renderSessionList(): void {
+    const list = this.sessionList;
+    if (!list || this.destroyed) return;
+    list.innerHTML = "";
+    if (typeof (list as HTMLElement & { replaceChildren?: () => void }).replaceChildren === "function") {
+      (list as HTMLElement & { replaceChildren: () => void }).replaceChildren();
+    }
+    if (!this.sessionListModel.length) {
+      const empty = document.createElement("div");
+      empty.className = "chat-session-empty";
+      empty.textContent = "暂无会话";
+      list.appendChild(empty);
+      return;
+    }
+    for (const item of this.sessionListModel) {
+      const row = document.createElement("div");
+      row.className = item.active ? "chat-session-item active" : "chat-session-item";
+      const main = document.createElement("div");
+      main.className = "chat-session-main";
+      const title = document.createElement("div");
+      title.className = "chat-session-name";
+      title.textContent = item.title;
+      const meta = document.createElement("div");
+      meta.className = "chat-session-meta";
+      meta.textContent = `${formatSessionTime(item.updatedAt)}${item.preview ? " · " + item.preview : ""}`;
+      main.appendChild(title);
+      main.appendChild(meta);
+      const renameBtn = document.createElement("button");
+      renameBtn.className = "chat-session-btn no-drag";
+      renameBtn.textContent = "✎";
+      renameBtn.title = "重命名";
+      const delBtn = document.createElement("button");
+      delBtn.className = "chat-session-btn no-drag danger";
+      delBtn.textContent = "🗑";
+      delBtn.title = "删除";
+      if (typeof main.addEventListener === "function") {
+        main.addEventListener("click", () => {
+          void this.switchConversation(item.id);
+          this.closeSessionPanel();
+        });
+        renameBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const next = window.prompt("会话名称", item.title);
+          if (next !== null) void this.renameConversation(item.id, next);
+        });
+        delBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (window.confirm(`删除会话「${item.title}」及其全部消息？此操作不可恢复。`)) void this.deleteConversation(item.id);
+        });
+      }
+      row.appendChild(main);
+      row.appendChild(renameBtn);
+      row.appendChild(delBtn);
+      list.appendChild(row);
+    }
+  }
+
+  private toggleSessionPanel(): void {
+    if (this.destroyed || !this.sessionPanel) return;
+    if (this.sessionPanel.classList.contains("hidden")) {
+      this.refreshSessionList();
+      this.sessionPanel.classList.remove("hidden");
+    } else {
+      this.sessionPanel.classList.add("hidden");
+    }
+  }
+
+  private closeSessionPanel(): void {
+    this.sessionPanel?.classList.add("hidden");
+  }
+
+  private setEmptyState(flag: boolean): void {
+    this.emptyState = flag;
+    if (this.destroyed) return;
+    if (flag) this.emptyEl?.classList.remove("hidden");
+    else this.emptyEl?.classList.add("hidden");
+    if (this.input) (this.input as HTMLInputElement).disabled = flag;
+    if (this.sendBtn) (this.sendBtn as HTMLButtonElement).disabled = flag;
+  }
+
+  /** 新建 / 重命名 / 删除 串行，且与发送互斥（handleSend 会等待）。 */
+  private runSessionOp<T>(fn: () => Promise<T>): Promise<T> {
+    this.sessionOpCount++;
+    const run = this.sessionOpTail.then(fn);
+    this.sessionOpTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run.finally(() => {
+      this.sessionOpCount--;
+      if (this.sessionOpCount === 0) {
+        const waiters = this.sessionOpWaiters.splice(0);
+        for (const w of waiters) w();
+      }
+    });
+  }
+
+  private waitSessionOpsIdle(): Promise<void> {
+    if (this.sessionOpCount === 0) return Promise.resolve();
+    return new Promise((resolve) => this.sessionOpWaiters.push(resolve));
+  }
+
+  /** 操作前：等历史就绪、恢复完成、切换空闲。返回 false 表示不能继续。 */
+  private async prepareSessionOp(): Promise<boolean> {
+    if (this.historyAttach.state === "initializing") {
+      await this.historyAttach.ready;
+      this.historyBridge = this.historyAttach.bridge;
+    }
+    if (this.destroyed) return false;
+    if (this.restorePromise) {
+      try {
+        await this.restorePromise;
+      } catch {
+        /* 恢复失败由恢复路径自己报告 */
+      }
+    }
+    await this.switcher.waitIdle();
+    return !this.destroyed;
+  }
+
+  /** 取消活动请求并确认终态落盘。无活动请求返回 true；落盘失败返回 false 且保留关联。 */
+  private async cancelActiveRequestAndPersist(): Promise<boolean> {
+    const requestId = this.activePersistRequestId;
+    if (!requestId && !this.service.hasActiveRequest?.()) return true;
+    // 使旧请求的迟到回调失效（与 SessionSwitchCoordinator.onSwitchStart 一致）
+    this.uiGeneration++;
+    this.uiEpoch++;
+    const text = this.pendingText;
+    this.service.cancel("replace");
+    if (!requestId) return true;
+    return this.finishPersist(requestId, "cancelled", text);
   }
 
   /**
@@ -371,6 +738,10 @@ export class ChatPanel {
     if (this.destroyed) return;
     const text = this.input.value.trim();
     if (!text) return;
+    if (this.emptyState) {
+      this.append("system", "当前没有会话，请先新建会话");
+      return;
+    }
     if (isEmbeddingModel(this.service.getModel())) {
       this.append("system", `模型 ${this.service.getModel()} 是 embedding 模型，不能用于聊天`);
       return;
@@ -403,6 +774,20 @@ export class ChatPanel {
     if (this.switcher.isBusy()) {
       await this.switcher.waitIdle();
       if (!isMine()) return;
+    }
+    if (this.sessionOpCount > 0) {
+      await this.waitSessionOpsIdle();
+      if (!isMine()) return;
+      if (this.switcher.isBusy()) {
+        await this.switcher.waitIdle();
+        if (!isMine()) return;
+      }
+    }
+    if (this.emptyState) {
+      // 等待期间会话被删光：不自动创建会话，保留用户输入
+      this.input.value = text;
+      this.append("system", "当前没有会话，请先新建会话");
+      return;
     }
 
     if (!isMine()) return;
@@ -447,6 +832,7 @@ export class ChatPanel {
       }
       this.activePersistRequestId = requestId;
       persistStarted = true;
+      this.refreshSessionList();
     }
 
     if (!isMine()) {
@@ -498,6 +884,7 @@ export class ChatPanel {
       if (ok && this.activePersistRequestId === requestId) {
         this.activePersistRequestId = null;
       }
+      if (ok) this.refreshSessionList();
       if (!ok && !this.destroyed) this.append("system", "终态保存未确认成功");
       return ok;
     } catch (err) {
@@ -543,6 +930,7 @@ export class ChatPanel {
       if (!target) {
         if (this.uiEpoch === applyEpoch && !this.sendBubblesCreated) this.clearHistoryDisplay();
         if (gen === this.restoreGen) this.restoreState = "restored";
+        this.refreshSessionList();
         return;
       }
       let raw: ChatHistoryMessage[];
@@ -573,6 +961,7 @@ export class ChatPanel {
       writeLastConversationId(target.id);
       bridge.setActiveConversation(target.id);
       this.restoreState = "restored";
+      this.refreshSessionList();
     } catch (err) {
       if (gen === this.restoreGen) this.restoreState = "failed";
       if (isCurrent()) {
@@ -659,5 +1048,9 @@ export class ChatPanel {
     this.input?.removeEventListener("keydown", this.onInputKey);
     this.closeBtn?.removeEventListener("click", this.onCloseClick);
     this.modelSelect?.removeEventListener("change", this.onModelChange);
+    this.newBtn?.removeEventListener("click", this.onNewClick);
+    this.emptyNewBtn?.removeEventListener("click", this.onNewClick);
+    this.sessionToggleBtn?.removeEventListener("click", this.onToggleSessions);
+    if (this.sessionList) this.sessionList.innerHTML = "";
   }
 }
