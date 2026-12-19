@@ -258,7 +258,7 @@ export class ChatPanel {
     this.emptyNewBtn?.addEventListener("click", this.onNewClick);
     this.sessionToggleBtn?.addEventListener("click", this.onToggleSessions);
     this.switcher = new SessionSwitchCoordinator({
-      isDestroyed: () => this.destroyed,
+      isDestroyed: () => this.destroyed || this.shuttingDown,
       getActiveRequestId: () => this.activePersistRequestId,
       cancelActive: () => this.service.cancel("replace"),
       finishCancelled: (requestId, content) => this.finishPersist(requestId, "cancelled", content),
@@ -315,7 +315,7 @@ export class ChatPanel {
    * 不制作列表 UI；供后续 UI 和测试调用。
    */
   switchConversation(conversationId: string): Promise<boolean> {
-    if (this.destroyed || !this.historyBridge?.isAvailable()) return Promise.resolve(false);
+    if (this.destroyed || this.shuttingDown || !this.historyBridge?.isAvailable()) return Promise.resolve(false);
     if (!this.historyBridge.getConversationById(conversationId)) return Promise.resolve(false);
     return this.switcher.requestSwitch(conversationId);
   }
@@ -326,7 +326,7 @@ export class ChatPanel {
    */
   async loadConversation(conversationId: string, generation: number): Promise<boolean> {
     const bridge = this.historyBridge;
-    if (!bridge?.isAvailable() || this.destroyed) return false;
+    if (!bridge?.isAvailable() || this.destroyed || this.shuttingDown) return false;
     if (generation !== this.switcher.getGeneration()) return false;
     if (!bridge.getConversationById(conversationId)) return false;
     let raw: ChatHistoryMessage[];
@@ -390,7 +390,7 @@ export class ChatPanel {
 
   /** 新建会话并切换过去。等待进行中的切换和其他会话操作结束；切换时取消并落盘活动请求。 */
   createNewConversation(): Promise<boolean> {
-    if (this.destroyed) return Promise.resolve(false);
+    if (this.destroyed || this.shuttingDown) return Promise.resolve(false);
     return this.runSessionOp(async () => {
       if (!(await this.prepareSessionOp())) return false;
       const bridge = this.historyBridge;
@@ -483,7 +483,7 @@ export class ChatPanel {
 
   /** 进入空状态：清空 UI 与 AI 上下文，活动会话置空，禁止发送。不创建会话。 */
   async enterEmptyState(): Promise<boolean> {
-    if (this.destroyed) return false;
+    if (this.destroyed || this.shuttingDown) return false;
     if (!(await this.cancelActiveRequestAndPersist())) {
       this.append("system", "生成中的请求终态未能保存，未进入空状态");
       return false;
@@ -729,7 +729,7 @@ export class ChatPanel {
   }
 
   async show(): Promise<void> {
-    if (this.destroyed) return;
+    if (this.destroyed || this.shuttingDown) return;
     this.panel.classList.remove("hidden");
     this.input?.focus();
     await this.refreshStatus();
@@ -1151,6 +1151,7 @@ export class ChatPanel {
     if (this.shutdownPromise) return this.shutdownPromise;
     if (this.destroyed) return Promise.resolve();
     this.shuttingDown = true;
+    this.panel.classList.add("hidden");
     this.uiGeneration++;
     this.uiEpoch++;
     this.resolveSessionDialog(null);
