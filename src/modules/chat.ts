@@ -141,6 +141,8 @@ export class ChatPanel {
   private destroyed = false;
   private shuttingDown = false;
   private shutdownPromise: Promise<void> | null = null;
+  /** 可控等待上限；生产默认 15 秒，测试可缩短以覆盖超时与重试。 */
+  private shutdownWaitTimeoutMs = 15000;
   private sendTasks = new Set<Promise<void>>();
   private persistTasks = new Set<Promise<boolean>>();
   private sendBtn: HTMLElement | null;
@@ -1127,7 +1129,7 @@ export class ChatPanel {
     this.createBubble(role, content);
   }
 
-  private waitForShutdown<T>(task: Promise<T>, label: string, timeoutMs = 15000): Promise<T> {
+  private waitForShutdown<T>(task: Promise<T>, label: string, timeoutMs = this.shutdownWaitTimeoutMs): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         reject(new ChatPanelShutdownError("timeout", `等待${label}超时，应用保持运行`));
