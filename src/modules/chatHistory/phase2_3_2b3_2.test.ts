@@ -105,18 +105,37 @@ function trackingLog() {
 }
 
 function mockElements() {
-  const mk = () => ({
-    classList: { add() {}, remove() {}, contains() { return false; } },
-    style: {},
-    textContent: "",
-    value: "",
-    innerHTML: "",
-    appendChild() {},
-    addEventListener() {},
-    removeEventListener() {},
-    focus() {},
-  });
-  return { panel: mk(), log: trackingLog(), input: Object.assign(mk(), { value: "" }), sendBtn: mk(), stopBtn: mk(), closeBtn: mk(), modelSelect: Object.assign(mk(), { value: "llama3.2" }), statusEl: mk() };
+  const mk = () => {
+    const listeners = {};
+    const classes = new Set();
+    return {
+      classList: {
+        add(name) { classes.add(name); },
+        remove(name) { classes.delete(name); },
+        contains(name) { return classes.has(name); },
+        toggle(name, force) { if (force === undefined ? !classes.has(name) : force) classes.add(name); else classes.delete(name); },
+      },
+      style: {},
+      textContent: "",
+      value: "",
+      innerHTML: "",
+      hidden: false,
+      maxLength: 0,
+      appendChild() {},
+      addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+      removeEventListener() {},
+      setAttribute() {},
+      focus() {},
+      click() { for (const fn of listeners.click ?? []) fn({ target: this, stopPropagation() {} }); },
+    };
+  };
+  return {
+    panel: mk(), log: trackingLog(), input: Object.assign(mk(), { value: "" }),
+    sendBtn: mk(), stopBtn: mk(), closeBtn: mk(),
+    modelSelect: Object.assign(mk(), { value: "llama3.2" }), statusEl: mk(),
+    sessionDialog: mk(), sessionDialogTitle: mk(), sessionDialogMessage: mk(),
+    sessionDialogInput: mk(), sessionDialogCancel: mk(), sessionDialogConfirm: mk(),
+  };
 }
 
 function mockService(opts = {}) {
@@ -362,6 +381,28 @@ async function main() {
       assert(panel2.getActiveConversationId() === kept && panel2.getSessionList().length === 1, "restart restores last session");
       await bridge2.close();
       panel2.destroy();
+    }
+
+    // 8. 应用内会话弹窗：重命名预填、确认返回、取消关闭，删除不显示输入框
+    {
+      const bridge = await reopen(join(dir, "dialog.sqlite"));
+      await bridge.createConversation({ id: "dlg", title: "原名称", now: 1 });
+      const els = mockElements();
+      const panel = new ChatPanel(mockService(), els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      const renamePromise = panel["showSessionDialog"]({ mode: "rename", title: "原名称" });
+      assert(!els.sessionDialog.classList.contains("hidden"), "rename dialog becomes visible");
+      assert(els.sessionDialogInput.value === "原名称" && els.sessionDialogInput.maxLength === 60, "rename dialog prefills and limits title");
+      els.sessionDialogInput.value = "新名称";
+      els.sessionDialogConfirm.click();
+      assert(await renamePromise === "新名称" && els.sessionDialog.classList.contains("hidden"), "rename dialog confirms entered title");
+      const deletePromise = panel["showSessionDialog"]({ mode: "delete", title: "原名称" });
+      assert(els.sessionDialogInput.hidden && els.sessionDialogMessage.textContent.includes("不可恢复"), "delete dialog hides input and warns about permanence");
+      els.sessionDialogCancel.click();
+      assert(await deletePromise === null && bridge.getConversationById("dlg") !== null, "cancelled delete leaves conversation intact");
+      panel.destroy();
+      await bridge.close();
     }
 
     // 8. 删除生成中的活动会话：先取消并落盘终态，再删除
