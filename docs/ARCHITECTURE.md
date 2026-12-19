@@ -20,6 +20,16 @@ Chat UI → ChatHistory Bridge → Persistent Store → Persistence adapter → 
 
 SQLite 是历史项目约定中的聊天记录持久化权威数据源；localStorage 中的上次会话 ID 仅作为恢复指针。具体调用关系以当前代码为准。
 
+## 窗口职责边界（独立聊天窗口改造提议）
+
+ADR-0003 提议将 Tauri UI 拆分为 `pet` 与 `chat` 两个 Webview 窗口：
+- `pet` 负责桌宠渲染、动画、托盘入口、桌宠窗口位置和设置。
+- `chat` 负责 ChatPanel、ChatService、AI Provider、ChatHistoryBridge 和 SQLite adapter。
+
+**数据库单写者约束：只有 chat 窗口允许创建 ChatHistoryBridge / TauriFileAdapter。** pet 窗口不得创建隐藏 ChatPanel、Bridge 或 Store。禁止两个 Webview 各自持有 sql.js 数据库快照并写回同一 SQLite 文件，以免整库快照相互覆盖。
+
+窗口间仅传递显示/隐藏/聚焦和必要的配置刷新通知，不复制聊天历史或数据库快照。该拆分仍处于提议/开发阶段；当前运行行为必须以实际代码为准。详见 docs/decisions/ADR-0003-independent-chat-window.md。
+
 ## 关键模块（路径以当前仓库为准）
 - src/modules/chat.ts：聊天 UI 编排与会话管理入口。
 - src/modules/ai/chatService.ts：聊天请求服务。
@@ -43,6 +53,7 @@ SQLite 是历史项目约定中的聊天记录持久化权威数据源；localSt
 8. 会话的新建、重命名、删除在 ChatPanel 中串行，并与发送互斥；删除活动会话前必须先取消请求并确认终态落盘。
 9. 空状态（无活动会话）下不得自动创建会话，发送被禁用。
 10. shutdown 必须协调前端异步任务与 Rust/SQLite 关闭，不能用固定延时假设写入已完成。
+11. 若独立聊天窗口改造落地，整个应用生命周期内只能有一个聊天历史 Bridge/Store 写者实例，归属 chat 窗口；pet 窗口只发窗口控制意图。
 
 ## 已知例外
 Bridge 通过类型转换访问 ChatHistoryStore 的私有 db 以执行回滚用原始 SQL，这是对冻结模块封装的有意例外，已作为临时架构例外接受，见 docs/decisions/ADR-0002；计划在 B.3.3 之后迁移到 Store 公开 API。
