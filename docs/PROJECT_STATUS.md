@@ -14,7 +14,7 @@
 ## 当前首要工作
 **Phase 2.3.2-B.3.3 — Unified Shutdown。**
 
-状态：**IN_PROGRESS**。Draft PR #4 已创建；实现了 ChatPanel 可等待 shutdown、Bridge.close 串行化、Rust 退出确认握手及关闭回归测试。最新分支 HEAD `2e4f05bc46d98d41d348931d2055b980682cd143` 的 GitHub Actions run #64（2026-12-19）已全部成功：TypeScript check、automated tests、Windows NSIS installer build、artifact upload 均 PASS。Windows 实机验收仍 NOT TESTED。
+状态：**IN_PROGRESS**。Draft PR #4 已创建；实现了 ChatPanel 可等待 shutdown、Bridge.close 串行化、Rust 退出确认握手及关闭回归测试。最新分支 HEAD `a00616af281c0cdaa4b10eec6b9f64e8c03abcaf` 的 GitHub Actions run #67（2026-12-19）已全部成功：TypeScript check、automated tests、Windows NSIS installer build、artifact upload 均 PASS。Windows 实机已验证正常发送、生成中退出触发取消、重启恢复已生成的部分回复、正常退出与托盘退出；终态写入失败及 15 秒超时场景尚未做 Windows 故障注入实测。
 
 ### B.3.2 已实现
 - 新建会话、会话列表（按 updatedAt 倒序，当前会话高亮，显示名称/摘要/时间）、重命名、删除（二次确认）、空状态。
@@ -65,13 +65,13 @@ Bridge 通过类型转换访问 `store.db` 并执行原始 SQL，以便精确还
 - 删除确认与重命名输入使用 `window.confirm` / `window.prompt`，在 Tauri 窗口中的行为未验证；不可用时需改为应用内对话框。
 - 聊天面板高度由 320px 调为 372px，窗口 400px 高，是否被截断需实机确认。
 - Bridge 访问 `store.db` 属于对冻结模块的例外，依赖 ChatHistoryStore 的内部字段名；若 store.ts 重构会失效（运行时有检查并报错，不会静默损坏）。
-- B.3.3 最新 CI run #64：PASS（TypeScript check、automated tests、Windows NSIS installer build、artifact upload）。Artifact：`Yura-Pet-Windows-2e4f05bc46d98d41d348931d2055b980682cd143`，2,386,741 bytes，SHA-256 `4a59f7a69dd152b00e5538181827c1d0c620f2240f82df63f836e4b074f71bc7`，有效期至 2027-01-02 12:33:17Z。
+- B.3.3 最新 CI run #67：PASS（TypeScript check、automated tests、Windows NSIS installer build、artifact upload）。Artifact：`Yura-Pet-Windows-a00616af281c0cdaa4b10eec6b9f64e8c03abcaf`，2,387,509 bytes，SHA-256 `3ebf3604c4a0ed2a30a00dda5e224aad93eb70decd2f6f3ac451b46b3da1fff8`，有效期至 2027-01-02 13:09:34Z。
 - B.3.3 未实现自动强制退出超时：等待超时只报告失败并保持应用运行，避免在数据状态未知时退出。
 - 默认 Ollama 地址 192.168.250.116 写死在代码、测试与 CSP 中（见 docs/SECURITY.md）。
 
 ## 下一步
 1. 完成 B.3.3 代码审核，重点检查 shutdown 的异步任务排空、失败重试、Bridge.close 串行化及 Rust request/confirm/cancel 握手。
-2. Windows 实机验证：退出时活动 AI 请求取消、SQLite 终态落盘、正常退出；保存失败或等待超时时应用保持运行，并可重试关闭。
+2. Windows 实机已确认：正常发送、生成中退出后请求停止、重启后已生成的部分回复完整恢复、正常退出与托盘退出。尚未实测：终态持久化失败时拒绝退出，以及 15 秒等待超时后的实机重试；这两项由自动化测试覆盖，不能替代 Windows 故障注入。
 3. 由负责人完成 B.3.3 Windows 实机验收；通过后暂停等待明确验收，不自动进入下一阶段。
 4. B.3.3 验收通过后，再单独评估 ADR-0003 双窗口与 Store Public API 重构。
 
