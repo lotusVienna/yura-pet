@@ -399,9 +399,13 @@ export class ChatHistoryBridge {
       if (turn.timer) clearTimeout(turn.timer);
     }
     if (!this.store) return;
-    // 回滚失败后内存可能含未确认的删除/重命名：不 flush，磁盘保持原样
-    if (this.inconsistent !== null) return;
-    await this.store.close();
+    // 关闭也必须进入 Bridge 写操作队列：等待当前写入及其失败补偿完成后，
+    // 再由 PersistentChatStore 执行最终 flush，避免把尚未确认的内存状态落盘。
+    await this.exclusive(async () => {
+      // 回滚失败后内存可能含未确认的删除/重命名：不 flush，磁盘保持原样
+      if (this.inconsistent !== null) return;
+      await this.store!.close();
+    });
   }
 
   private async resolveConversation(explicit: string | undefined, provider: string, model: string): Promise<{ id: string } | { error: string }> {
