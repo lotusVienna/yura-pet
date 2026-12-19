@@ -497,3 +497,8 @@ html, body {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.05); }
 }
+
+/* Prevent the input from forcing send/stop controls onto separate rows. */
+.chat-input-row { min-width: 0; align-items: center; }
+.chat-input-row input { flex: 1 1 auto; min-width: 0; }
+.chat-input-row button { flex: 0 0 auto; min-width: 0; padding: 6px 8px; white-space: nowrap; }
