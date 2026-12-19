@@ -1125,6 +1125,11 @@ export class ChatPanel {
     this.service.cancel("destroy");
 
     const task = (async () => {
+      // 先排空已接受的恢复与会话切换/管理操作，避免 Bridge 在操作中途关闭。
+      if (this.restorePromise) await this.restorePromise;
+      if (this.switcher.isBusy()) await this.switcher.waitIdle();
+      if (this.sessionOpCount > 0) await this.waitSessionOpsIdle();
+
       // handleSend 可能仍在等待恢复、会话操作或 beginTurn；必须等它自行完成补偿。
       while (this.sendTasks.size > 0) {
         await Promise.all(Array.from(this.sendTasks));
