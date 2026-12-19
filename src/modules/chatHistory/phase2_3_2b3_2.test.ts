@@ -492,6 +492,45 @@ async function main() {
       await reopened.close();
     }
 
+    // B.3.3：等待超时后旧 shutdown 链必须中止；原任务结束后可安全重试
+    {
+      const file = join(dir, "shutdown-timeout-retry.sqlite");
+      const bridge = await reopen(file);
+      await bridge.createConversation({ id: "shutdown-timeout", title: "Shutdown timeout", now: 1 });
+      bridge.setActiveConversation("shutdown-timeout");
+      const els = mockElements();
+      const svc = mockService({ hold: true });
+      const panel = new ChatPanel(svc, els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      els.input.value = "超时后仍要安全保存";
+      panel["startSend"]();
+      for (let i = 0; i < 50 && !panel.getActivePersistRequestId(); i++) await sleep(10);
+      assert(panel.getActivePersistRequestId(), "timeout test has active persisted request");
+      panel["shutdownWaitTimeoutMs"] = 20;
+
+      let timeoutKind = "";
+      try {
+        await panel.shutdown();
+      } catch (err) {
+        timeoutKind = err.kind ?? "";
+      }
+      assert(timeoutKind === "timeout", "shutdown reports a classified wait timeout");
+      assert(bridge.isAvailable(), "timeout leaves Bridge available and does not close it");
+
+      // 释放原发送任务；第一次 shutdown 已因 timeout 中止，不得在后台继续 close。
+      svc.release();
+      await sleep(30);
+      assert(bridge.isAvailable(), "timed-out shutdown does not continue closing Bridge in background");
+
+      await panel.shutdown();
+      assert(!bridge.isAvailable(), "shutdown retry closes Bridge after the original task settles");
+      const reopened = await reopen(file);
+      const messages = reopened.getConversationMessages("shutdown-timeout");
+      assert(messages.length === 2 && messages[1].status === "cancelled", "retry persists cancelled turn after timeout");
+      await reopened.close();
+    }
+
     // B.3.3：终态保存失败必须阻止关闭，修复后允许重试
     {
       const file = join(dir, "shutdown-persist-failure.sqlite");
