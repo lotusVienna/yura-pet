@@ -14,7 +14,7 @@
 ## 当前首要工作
 **Phase 2.3.2-B.3.3 — Unified Shutdown。**
 
-状态：**IN_PROGRESS**。Draft PR #4 已创建；实现了 ChatPanel 可等待 shutdown、Bridge.close 串行化、Rust 退出确认握手及关闭回归测试。B.3.3 CI 与 Windows 实机验收仍待验证。
+状态：**IN_PROGRESS**。Draft PR #4 已创建；实现了 ChatPanel 可等待 shutdown、Bridge.close 串行化、Rust 退出确认握手及关闭回归测试。最新分支 HEAD `2e4f05bc46d98d41d348931d2055b980682cd143` 的 GitHub Actions run #64（2026-12-19）已全部成功：TypeScript check、automated tests、Windows NSIS installer build、artifact upload 均 PASS。Windows 实机验收仍 NOT TESTED。
 
 ### B.3.2 已实现
 - 新建会话、会话列表（按 updatedAt 倒序，当前会话高亮，显示名称/摘要/时间）、重命名、删除（二次确认）、空状态。
@@ -65,15 +65,15 @@ Bridge 通过类型转换访问 `store.db` 并执行原始 SQL，以便精确还
 - 删除确认与重命名输入使用 `window.confirm` / `window.prompt`，在 Tauri 窗口中的行为未验证；不可用时需改为应用内对话框。
 - 聊天面板高度由 320px 调为 372px，窗口 400px 高，是否被截断需实机确认。
 - Bridge 访问 `store.db` 属于对冻结模块的例外，依赖 ChatHistoryStore 的内部字段名；若 store.ts 重构会失效（运行时有检查并报错，不会静默损坏）。
-- B.3.3 目前没有通过 CI 的最终证据；关闭等待超时、持久化失败与 Bridge close 失败已在 ChatPanel 层分类，但尚待自动化验证。
+- B.3.3 最新 CI run #64：PASS（TypeScript check、automated tests、Windows NSIS installer build、artifact upload）。Artifact：`Yura-Pet-Windows-2e4f05bc46d98d41d348931d2055b980682cd143`，2,386,741 bytes，SHA-256 `4a59f7a69dd152b00e5538181827c1d0c620f2240f82df63f836e4b074f71bc7`，有效期至 2027-01-02 12:33:17Z。
 - B.3.3 未实现自动强制退出超时：等待超时只报告失败并保持应用运行，避免在数据状态未知时退出。
 - 默认 Ollama 地址 192.168.250.116 写死在代码、测试与 CSP 中（见 docs/SECURITY.md）。
 
 ## 下一步
-1. 完成 B.3.3 CI：npm test、TypeScript、Vite build、Rust check、Windows Tauri NSIS build 分项核验。
-2. 审核 shutdown 的异步任务排空、失败重试与 Bridge.close 串行化，尤其确认 timeout 后不会继续执行关闭链。
-3. Windows 实机验证：退出时活动 AI 请求取消、SQLite 终态落盘、正常退出；注入/模拟保存失败时应用不退出。
-4. B.3.3 验收通过后暂停，等待负责人验收；之后再单独评估 ADR-0003 双窗口与 Store Public API 重构。
+1. 完成 B.3.3 代码审核，重点检查 shutdown 的异步任务排空、失败重试、Bridge.close 串行化及 Rust request/confirm/cancel 握手。
+2. Windows 实机验证：退出时活动 AI 请求取消、SQLite 终态落盘、正常退出；保存失败或等待超时时应用保持运行，并可重试关闭。
+3. 由负责人完成 B.3.3 Windows 实机验收；通过后暂停等待明确验收，不自动进入下一阶段。
+4. B.3.3 验收通过后，再单独评估 ADR-0003 双窗口与 Store Public API 重构。
 
 ## 状态更新规则
 每次阶段交付更新阶段状态、基线与交付 Commit、修改文件、测试环境与证据、Windows 实机验收、未解决风险和下一步。状态只能使用 PLANNED、IN_PROGRESS、BLOCKED、CODE_REVIEWED、TESTED、ACCEPTED 等明确标记。不得把代码完成、自动化测试通过、Windows 构建成功和用户实机验收混为一谈。
