@@ -96,6 +96,12 @@ B.3.2 需要支持会话删除、重命名以及操作失败后的数据恢复�
 
 后续改进的启动条件：B.3.3 完成并验收之后，单独立项评估第 5 节的 Store 公开 API 重构；届时需要负责人明确批准解冻 `store.ts`。在此之前，任何新增的 Bridge 直接数据库访问都必须先修订本 ADR。
 
+## B.3.3 重新评估记录（2026-12-19）
+
+开始 Unified Shutdown 后，重新确认 Bridge 的关闭必须与所有写入及失败补偿共享同一 `exclusive()` 队列。B.3.3 分支已将 `close()` 放入该队列，并保留 inconsistent 状态下不 flush 的约束；同时整合删除写盘失败期间并发 close 的真实磁盘 SQLite 回归测试。
+
+该变更当前位于 Draft PR #4，尚未通过 CI、代码审核或 Windows 实机验收。此记录不代表 ADR 风险已最终关闭。Store Public API 重构仍不在 B.3.3 范围内，`store.ts` 继续冻结。
+
 ## 8. 重新评估条件（Review Conditions）
 - ChatHistoryStore 内部数据库接口发生变化。
 - Bridge 新增其他直接数据库访问。
