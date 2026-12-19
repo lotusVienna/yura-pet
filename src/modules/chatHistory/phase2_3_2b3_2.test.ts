@@ -49,6 +49,37 @@ class NodeFileAdapter {
   }
 }
 
+class BlockedFailAdapter extends NodeFileAdapter {
+  constructor(filePath) {
+    super(filePath);
+    this.blockNextWrite = false;
+    this.writeStarted = null;
+    this.signalWriteStarted = null;
+    this.writeGate = null;
+    this.releaseWrite = null;
+  }
+  armBlockedFailure() {
+    this.blockNextWrite = true;
+    this.writeStarted = new Promise((resolve) => { this.signalWriteStarted = resolve; });
+    this.writeGate = new Promise((resolve) => { this.releaseWrite = resolve; });
+  }
+  async waitForBlockedWrite() {
+    await this.writeStarted;
+  }
+  releaseBlockedWrite() {
+    this.releaseWrite?.();
+  }
+  async write(bytes) {
+    if (this.blockNextWrite) {
+      this.blockNextWrite = false;
+      this.signalWriteStarted?.();
+      await this.writeGate;
+      throw new Error("注入的并发关闭写盘失败");
+    }
+    await super.write(bytes);
+  }
+}
+
 function trackingLog() {
   const children = [];
   return {
@@ -185,6 +216,32 @@ async function main() {
       assert(re.getConversationMessages("a").length === 2, "disk still has A's messages");
       assert(re.getConversationMessages("b").length === 4, "other session's later messages persisted");
       await re.close();
+    }
+
+    // 1b. 删除写盘失败期间并发 close：关闭必须等待 Bridge 补偿后再最终 flush
+    {
+      const file = join(dir, "del-close-race.sqlite");
+      const adapter = new BlockedFailAdapter(file);
+      const bridge = await ChatHistoryBridge.open(adapter);
+      await bridge.createConversation({ id: "a", title: "A", now: 1 });
+      await seed(bridge, "a", "ra", "A问", "A答", 10);
+      const beforeConversation = JSON.stringify(bridge.getConversationById("a"));
+      const beforeMessages = JSON.stringify(bridge.getConversationMessages("a"));
+
+      adapter.armBlockedFailure();
+      const deleting = bridge.deleteConversation("a");
+      await adapter.waitForBlockedWrite();
+      const closing = bridge.close();
+      adapter.releaseBlockedWrite();
+
+      const result = await deleting;
+      assert(result.ok === false && /已保留/.test(result.error), "delete fails while close is waiting");
+      await closing;
+
+      const reopened = await reopen(file);
+      assert(JSON.stringify(reopened.getConversationById("a")) === beforeConversation, "concurrent close preserves conversation after delete rollback");
+      assert(JSON.stringify(reopened.getConversationMessages("a")) === beforeMessages, "concurrent close preserves messages after delete rollback");
+      await reopened.close();
     }
 
     // 2. 重命名失败：名称与 updatedAt 恢复，后续 flush 不提交
