@@ -127,6 +127,10 @@ export class ChatPanel {
   private service: ChatService;
   private onClose?: () => void;
   private destroyed = false;
+  private shuttingDown = false;
+  private shutdownPromise: Promise<void> | null = null;
+  private sendTasks = new Set<Promise<void>>();
+  private persistTasks = new Set<Promise<boolean>>();
   private sendBtn: HTMLElement | null;
   private stopBtn: HTMLElement | null;
   private closeBtn: HTMLElement | null;
@@ -214,10 +218,10 @@ export class ChatPanel {
     this.onNewClick = () => void this.createNewConversation();
     this.onToggleSessions = () => this.toggleSessionPanel();
 
-    this.onSendClick = () => this.handleSend();
+    this.onSendClick = () => this.startSend();
     this.onStopClick = () => this.service.cancel("user");
     this.onInputKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter") this.handleSend();
+      if (e.key === "Enter") this.startSend();
     };
     this.onCloseClick = () => this.hide();
     this.onModelChange = () => {
@@ -794,8 +798,15 @@ export class ChatPanel {
     }
   }
 
+  private startSend(): void {
+    if (this.destroyed || this.shuttingDown) return;
+    const task = this.handleSend();
+    this.sendTasks.add(task);
+    void task.finally(() => this.sendTasks.delete(task));
+  }
+
   private async handleSend(): Promise<void> {
-    if (this.destroyed) return;
+    if (this.destroyed || this.shuttingDown) return;
     const text = this.input.value.trim();
     if (!text) return;
     if (this.emptyState) {
@@ -935,7 +946,14 @@ export class ChatPanel {
     });
   }
 
-  private async finishPersist(requestId: string, status: "complete" | "cancelled" | "error", content: string): Promise<boolean> {
+  private finishPersist(requestId: string, status: "complete" | "cancelled" | "error", content: string): Promise<boolean> {
+    const task = this.performFinishPersist(requestId, status, content);
+    this.persistTasks.add(task);
+    void task.finally(() => this.persistTasks.delete(task));
+    return task;
+  }
+
+  private async performFinishPersist(requestId: string, status: "complete" | "cancelled" | "error", content: string): Promise<boolean> {
     if (!this.historyBridge) return false;
     // 允许 hide/onCancel 与其他路径并发；以 bridge 幂等为准，不因 active 不一致而跳过已登记轮次
     try {
@@ -1091,6 +1109,59 @@ export class ChatPanel {
   private append(role: ChatMessage["role"], content: string): void {
     if (this.destroyed) return;
     this.createBubble(role, content);
+  }
+
+  /**
+   * 应用级受控关闭：拒绝新发送，取消当前请求，等待发送与终态持久化，
+   * 最后关闭唯一 Bridge。任何一步失败都会拒绝完成，调用方不得退出进程。
+   */
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    if (this.destroyed) return Promise.resolve();
+    this.shuttingDown = true;
+    this.uiGeneration++;
+    this.uiEpoch++;
+    this.resolveSessionDialog(null);
+    this.service.cancel("destroy");
+
+    const task = (async () => {
+      // handleSend 可能仍在等待恢复、会话操作或 beginTurn；必须等它自行完成补偿。
+      while (this.sendTasks.size > 0) {
+        await Promise.all(Array.from(this.sendTasks));
+      }
+
+      if (this.activePersistRequestId) {
+        const ok = await this.finishPersist(
+          this.activePersistRequestId,
+          "cancelled",
+          this.pendingText
+        );
+        if (!ok) throw new Error("当前聊天轮次的终态未能确认写入，已阻止退出");
+      }
+
+      // 等待 onDone/onError/onCancel 已经启动的终态保存任务。
+      while (this.persistTasks.size > 0) {
+        const results = await Promise.all(Array.from(this.persistTasks));
+        if (results.some((ok) => !ok)) {
+          throw new Error("存在未确认成功的聊天终态写入，已阻止退出");
+        }
+      }
+
+      if (this.historyBridge) {
+        if (!this.historyBridge.isAvailable()) {
+          throw new Error("聊天历史 Bridge 不可用或状态不一致，已阻止退出");
+        }
+        await this.historyBridge.close();
+      }
+
+      this.destroy();
+    })();
+
+    this.shutdownPromise = task.catch((err) => {
+      this.shutdownPromise = null;
+      throw err;
+    });
+    return this.shutdownPromise;
   }
 
   destroy(): void {
