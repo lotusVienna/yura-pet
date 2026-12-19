@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="stylesheet" href="/src/styles.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Yura Pet</title>
+    <script type="module" src="/src/main.ts" defer></script>
+  </head>
+  <body>
+    <div id="pet-container">
+      <div id="pet" class="pet idle">
+        <div id="sprite" class="sprite idle"></div>
+      </div>
+      <div id="bubble" class="bubble hidden">你好！我是 Yura</div>
+    </div>
+
+    <!-- 右键菜单 -->
+    <div id="context-menu" class="context-menu hidden no-drag" role="menu">
+      <button id="menu-chat">打开聊天</button>
+      <button id="menu-settings">设置</button>
+      <button id="menu-sleep">休眠 / 唤醒</button>
+      <button id="menu-character">切换角色（未实现）</button>
+      <div class="menu-sep" role="separator"></div>
+      <button id="menu-hide">隐藏到托盘</button>
+      <button id="menu-quit" class="danger">退出 Yura Pet</button>
+    </div>
+
+    <!-- 轻量设置面板 -->
+    <div id="settings-panel" class="settings-panel hidden no-drag">
+      <div class="settings-header">
+        <span>设置</span>
+        <button id="settings-close">×</button>
+      </div>
+      <div class="settings-body">
+        <div class="settings-section">
+          <div class="settings-section-title">Ollama</div>
+          <label>服务器地址
+            <input id="settings-ollama-url" class="no-drag" type="text" />
+          </label>
+          <div class="settings-row">
+            <button id="settings-test-conn">测试连接</button>
+            <button id="settings-refresh-models">刷新模型</button>
+          </div>
+          <div class="settings-row">
+            <button id="settings-save-ollama">保存</button>
+            <button id="settings-reset-url">恢复默认</button>
+          </div>
+          <span id="settings-conn-status" class="note">未测试</span>
+          <div id="settings-diag" class="settings-diag">
+            <div>origin: <span id="diag-origin"></span></div>
+            <div>protocol: <span id="diag-protocol"></span></div>
+            <div>base: <span id="diag-base"></span></div>
+            <div>path: <span id="diag-path">/api/tags</span></div>
+            <div>time: <span id="diag-time">-</span></div>
+            <div>result: <span id="diag-result"></span></div>
+            <pre id="diag-error" class="diag-error"></pre>
+            <button id="settings-copy-diag" type="button">复制诊断</button>
+          </div>
+          <p class="note">CSP 白名单：127.0.0.1:11434 / 192.168.250.116:11434。其他地址将被阻止。请将上方 origin 告知以配置 OLLAMA_ORIGINS（不要用 *）。</p>
+        </div>
+        <hr />
+        <div class="settings-section">
+          <div class="settings-section-title">桌宠</div>
+          <button id="settings-test-anim">测试动画</button>
+          <button id="settings-clear-pos">清除窗口位置</button>
+          <button id="settings-about">关于</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 聊天面板 -->
+    <div id="chat-panel" class="chat-panel hidden no-drag">
+      <div class="chat-header">
+        <span>Yura 聊天</span>
+        <button id="chat-close" class="no-drag">×</button>
+      </div>
+      <div class="chat-status-row">
+        <span id="chat-status">未连接</span>
+        <select id="chat-model" class="no-drag"></select>
+      </div>
+      <div class="chat-session-bar">
+        <button id="chat-new" class="no-drag" title="新建会话">＋ 新建</button>
+        <button id="chat-sessions-toggle" class="no-drag" title="会话列表">会话 ▾</button>
+        <span id="chat-session-title" class="chat-session-title">新会话</span>
+      </div>
+      <div id="chat-session-panel" class="chat-session-panel hidden no-drag">
+        <div id="chat-session-list" class="chat-session-list"></div>
+      </div>
+      <div id="chat-empty" class="chat-empty hidden">
+        <p>还没有会话</p>
+        <button id="chat-empty-new" class="no-drag">＋ 新建会话</button>
+      </div>
+      <div id="chat-log" class="chat-log"></div>
+      <div class="chat-input-row">
+        <input id="chat-input" class="no-drag" placeholder="输入消息..." />
+        <button id="chat-send" class="no-drag">发送</button>
+        <button id="chat-stop" class="no-drag">停止</button>
+      </div>
+    </div>
+  </body>
+</html>
