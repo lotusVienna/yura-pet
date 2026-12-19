@@ -227,8 +227,8 @@ async function completeShutdown(): Promise<void> {
   try {
     await historyReady;
     await chat.shutdown();
-    cleanup();
     await invoke("confirm_shutdown");
+    cleanup();
   } catch (err) {
     quitting = false;
     console.error("受控关闭失败，应用保持运行:", err);
