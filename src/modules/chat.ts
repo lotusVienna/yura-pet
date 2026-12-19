@@ -120,6 +120,18 @@ export interface ChatPanelElements {
   sessionDialogConfirm?: HTMLElement | null;
 }
 
+export type ChatPanelShutdownFailure = "timeout" | "persistence" | "close";
+
+export class ChatPanelShutdownError extends Error {
+  constructor(
+    readonly kind: ChatPanelShutdownFailure,
+    message: string
+  ) {
+    super(message);
+    this.name = "ChatPanelShutdownError";
+  }
+}
+
 export class ChatPanel {
   private panel: HTMLElement;
   private log: HTMLElement;
@@ -802,7 +814,9 @@ export class ChatPanel {
     if (this.destroyed || this.shuttingDown) return;
     const task = this.handleSend();
     this.sendTasks.add(task);
-    void task.finally(() => this.sendTasks.delete(task));
+    void task.catch((err) => {
+      if (!this.destroyed) this.append("system", `发送任务异常：${String(err)}`);
+    }).finally(() => this.sendTasks.delete(task));
   }
 
   private async handleSend(): Promise<void> {
@@ -1111,6 +1125,24 @@ export class ChatPanel {
     this.createBubble(role, content);
   }
 
+  private waitForShutdown<T>(task: Promise<T>, label: string, timeoutMs = 15000): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        reject(new ChatPanelShutdownError("timeout", `等待${label}超时，应用保持运行`));
+      }, timeoutMs);
+      task.then(
+        (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        (error) => {
+          clearTimeout(timer);
+          reject(error);
+        }
+      );
+    });
+  }
+
   /**
    * 应用级受控关闭：拒绝新发送，取消当前请求，等待发送与终态持久化，
    * 最后关闭唯一 Bridge。任何一步失败都会拒绝完成，调用方不得退出进程。
@@ -1126,13 +1158,13 @@ export class ChatPanel {
 
     const task = (async () => {
       // 先排空已接受的恢复与会话切换/管理操作，避免 Bridge 在操作中途关闭。
-      if (this.restorePromise) await this.restorePromise;
-      if (this.switcher.isBusy()) await this.switcher.waitIdle();
-      if (this.sessionOpCount > 0) await this.waitSessionOpsIdle();
+      if (this.restorePromise) await this.waitForShutdown(this.restorePromise, "历史恢复");
+      if (this.switcher.isBusy()) await this.waitForShutdown(this.switcher.waitIdle(), "会话切换");
+      if (this.sessionOpCount > 0) await this.waitForShutdown(this.waitSessionOpsIdle(), "会话管理操作");
 
       // handleSend 可能仍在等待恢复、会话操作或 beginTurn；必须等它自行完成补偿。
       while (this.sendTasks.size > 0) {
-        await Promise.all(Array.from(this.sendTasks));
+        await this.waitForShutdown(Promise.all(Array.from(this.sendTasks)), "聊天请求");
       }
 
       if (this.activePersistRequestId) {
@@ -1141,22 +1173,26 @@ export class ChatPanel {
           "cancelled",
           this.pendingText
         );
-        if (!ok) throw new Error("当前聊天轮次的终态未能确认写入，已阻止退出");
+        if (!ok) throw new ChatPanelShutdownError("persistence", "当前聊天轮次的终态未能确认写入，已阻止退出");
       }
 
       // 等待 onDone/onError/onCancel 已经启动的终态保存任务。
       while (this.persistTasks.size > 0) {
-        const results = await Promise.all(Array.from(this.persistTasks));
+        const results = await this.waitForShutdown(Promise.all(Array.from(this.persistTasks)), "终态持久化");
         if (results.some((ok) => !ok)) {
-          throw new Error("存在未确认成功的聊天终态写入，已阻止退出");
+          throw new ChatPanelShutdownError("persistence", "存在未确认成功的聊天终态写入，已阻止退出");
         }
       }
 
       if (this.historyBridge) {
         if (!this.historyBridge.isAvailable()) {
-          throw new Error("聊天历史 Bridge 不可用或状态不一致，已阻止退出");
+          throw new ChatPanelShutdownError("persistence", "聊天历史 Bridge 不可用或状态不一致，已阻止退出");
         }
-        await this.historyBridge.close();
+        try {
+          await this.historyBridge.close();
+        } catch (error) {
+          throw new ChatPanelShutdownError("close", `关闭聊天历史 Bridge 失败：${String(error)}`);
+        }
       }
 
       this.destroy();
