@@ -226,6 +226,84 @@ html, body {
   overflow: auto;
 }
 
+
+/* B.3.2 应用内会话弹窗：始终限制在当前 WebView 可视区域内 */
+.chat-session-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.42);
+}
+.chat-session-dialog.hidden { display: none; }
+.chat-session-dialog-card {
+  width: min(100%, 320px);
+  max-width: 100%;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  border-radius: 12px;
+  background: #fff;
+  color: #222;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  overflow-wrap: anywhere;
+}
+.chat-session-dialog-card h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  line-height: 1.4;
+}
+.chat-session-dialog-card p {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.chat-session-dialog-card input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 8px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  color: #222;
+  background: #fff;
+  font: inherit;
+  font-size: 13px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.chat-session-dialog-card input[hidden] { display: none; }
+.chat-session-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.chat-session-dialog-actions button {
+  min-width: 64px;
+  padding: 7px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #f8fafc;
+  color: #222;
+  font-size: 13px;
+  cursor: pointer;
+}
+.chat-session-dialog-actions button:last-child {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #fff;
+}
+.chat-session-dialog-actions button.danger {
+  border-color: #dc2626;
+  background: #dc2626;
+}
+
 /* 聊天面板 */
 .chat-panel {
   position: absolute;
