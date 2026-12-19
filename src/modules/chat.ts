@@ -112,6 +112,12 @@ export interface ChatPanelElements {
   sessionTitleEl?: HTMLElement | null;
   emptyEl?: HTMLElement | null;
   emptyNewBtn?: HTMLElement | null;
+  sessionDialog?: HTMLElement | null;
+  sessionDialogTitle?: HTMLElement | null;
+  sessionDialogMessage?: HTMLElement | null;
+  sessionDialogInput?: HTMLInputElement | null;
+  sessionDialogCancel?: HTMLElement | null;
+  sessionDialogConfirm?: HTMLElement | null;
 }
 
 export class ChatPanel {
@@ -153,6 +159,13 @@ export class ChatPanel {
   private sessionTitleEl: HTMLElement | null;
   private emptyEl: HTMLElement | null;
   private emptyNewBtn: HTMLElement | null;
+  private sessionDialog: HTMLElement | null;
+  private sessionDialogTitle: HTMLElement | null;
+  private sessionDialogMessage: HTMLElement | null;
+  private sessionDialogInput: HTMLInputElement | null;
+  private sessionDialogCancel: HTMLElement | null;
+  private sessionDialogConfirm: HTMLElement | null;
+  private dialogResolver: ((value: string | null) => void) | null = null;
   private onNewClick: () => void;
   private onToggleSessions: () => void;
   /** 删除最后一个会话后进入空状态：不自动创建会话，发送被禁用。 */
@@ -183,6 +196,21 @@ export class ChatPanel {
     this.sessionTitleEl = elements?.sessionTitleEl ?? document.getElementById("chat-session-title");
     this.emptyEl = elements?.emptyEl ?? document.getElementById("chat-empty");
     this.emptyNewBtn = elements?.emptyNewBtn ?? document.getElementById("chat-empty-new");
+    this.sessionDialog = elements?.sessionDialog ?? document.getElementById("chat-session-dialog");
+    this.sessionDialogTitle = elements?.sessionDialogTitle ?? document.getElementById("chat-session-dialog-title");
+    this.sessionDialogMessage = elements?.sessionDialogMessage ?? document.getElementById("chat-session-dialog-message");
+    this.sessionDialogInput = elements?.sessionDialogInput ?? (document.getElementById("chat-session-dialog-input") as HTMLInputElement | null);
+    this.sessionDialogCancel = elements?.sessionDialogCancel ?? document.getElementById("chat-session-dialog-cancel");
+    this.sessionDialogConfirm = elements?.sessionDialogConfirm ?? document.getElementById("chat-session-dialog-confirm");
+    this.sessionDialogCancel?.addEventListener("click", () => this.resolveSessionDialog(null));
+    this.sessionDialogConfirm?.addEventListener("click", () => this.resolveSessionDialog(this.sessionDialogInput ? this.sessionDialogInput.value : ""));
+    this.sessionDialog?.addEventListener("click", (event) => {
+      if (event.target === this.sessionDialog) this.resolveSessionDialog(null);
+    });
+    this.sessionDialogInput?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") this.resolveSessionDialog(this.sessionDialogInput?.value ?? "");
+      if (event.key === "Escape") this.resolveSessionDialog(null);
+    });
     this.onNewClick = () => void this.createNewConversation();
     this.onToggleSessions = () => this.toggleSessionPanel();
 
@@ -537,12 +565,15 @@ export class ChatPanel {
         });
         renameBtn.addEventListener("click", (e) => {
           e.stopPropagation();
-          const next = window.prompt("会话名称", item.title);
-          if (next !== null) void this.renameConversation(item.id, next);
+          void this.showSessionDialog({ mode: "rename", title: item.title }).then((next) => {
+            if (next !== null) void this.renameConversation(item.id, next);
+          });
         });
         delBtn.addEventListener("click", (e) => {
           e.stopPropagation();
-          if (window.confirm(`删除会话「${item.title}」及其全部消息？此操作不可恢复。`)) void this.deleteConversation(item.id);
+          void this.showSessionDialog({ mode: "delete", title: item.title }).then((confirmed) => {
+            if (confirmed !== null) void this.deleteConversation(item.id);
+          });
         });
       }
       row.appendChild(main);
@@ -550,6 +581,35 @@ export class ChatPanel {
       row.appendChild(delBtn);
       list.appendChild(row);
     }
+  }
+
+  private showSessionDialog(options: { mode: "rename" | "delete"; title: string }): Promise<string | null> {
+    if (!this.sessionDialog || !this.sessionDialogTitle || !this.sessionDialogMessage || !this.sessionDialogConfirm) return Promise.resolve(null);
+    if (this.dialogResolver) this.resolveSessionDialog(null);
+    const renaming = options.mode === "rename";
+    this.sessionDialogTitle.textContent = renaming ? "重命名会话" : "删除会话";
+    this.sessionDialogMessage.textContent = renaming ? "请输入新的会话名称。" : `确定删除「${options.title}」及其全部消息吗？此操作不可恢复。`;
+    if (this.sessionDialogInput) {
+      this.sessionDialogInput.hidden = !renaming;
+      this.sessionDialogInput.value = renaming ? options.title : "";
+      this.sessionDialogInput.maxLength = 60;
+      this.sessionDialogInput.setAttribute("aria-label", "会话名称");
+    }
+    this.sessionDialogConfirm.textContent = renaming ? "保存" : "删除";
+    this.sessionDialogConfirm.classList.toggle("danger", !renaming);
+    this.sessionDialog.classList.remove("hidden");
+    this.sessionDialog.setAttribute("aria-hidden", "false");
+    if (renaming) this.sessionDialogInput?.focus(); else this.sessionDialogCancel?.focus();
+    return new Promise((resolve) => { this.dialogResolver = resolve; });
+  }
+
+  private resolveSessionDialog(value: string | null): void {
+    const resolve = this.dialogResolver;
+    if (!resolve) return;
+    this.dialogResolver = null;
+    this.sessionDialog?.classList.add("hidden");
+    this.sessionDialog?.setAttribute("aria-hidden", "true");
+    resolve(value);
   }
 
   private toggleSessionPanel(): void {
@@ -1036,6 +1096,7 @@ export class ChatPanel {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.resolveSessionDialog(null);
     this.uiGeneration++;
     this.uiEpoch++;
     if (this.activePersistRequestId && this.historyBridge?.isAvailable()) {
