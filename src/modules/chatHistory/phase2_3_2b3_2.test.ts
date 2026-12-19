@@ -462,6 +462,129 @@ async function main() {
       panel.destroy();
     }
 
+    // B.3.3：受控关闭等待正在发送的请求与终态持久化，再关闭 Bridge
+    {
+      localStorage.removeItem("yura-last-conversation-id");
+      const file = join(dir, "controlled-shutdown.sqlite");
+      const bridge = await reopen(file);
+      await bridge.createConversation({ id: "shutdown", title: "Shutdown", now: 1 });
+      bridge.setActiveConversation("shutdown");
+      const els = mockElements();
+      const svc = mockService({ hold: true });
+      const panel = new ChatPanel(svc, els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      els.input.value = "退出前保存";
+      panel["startSend"]();
+      for (let i = 0; i < 50 && !panel.getActivePersistRequestId(); i++) await sleep(10);
+      assert(panel.getActivePersistRequestId(), "shutdown test has active persisted request");
+
+      let shutdownDone = false;
+      const shuttingDown = panel.shutdown().then(() => { shutdownDone = true; });
+      await sleep(20);
+      assert(!shutdownDone, "shutdown waits for in-flight send task");
+      svc.release();
+      await shuttingDown;
+      assert(shutdownDone, "shutdown completes after send task and terminal persistence");
+      const reopened = await reopen(file);
+      const messages = reopened.getConversationMessages("shutdown");
+      assert(messages.length === 2 && messages[1].status === "cancelled", "shutdown persists cancelled assistant turn before Bridge close");
+      await reopened.close();
+    }
+
+    // B.3.3：等待超时后旧 shutdown 链必须中止；原任务结束后可安全重试
+    {
+      const file = join(dir, "shutdown-timeout-retry.sqlite");
+      const bridge = await reopen(file);
+      await bridge.createConversation({ id: "shutdown-timeout", title: "Shutdown timeout", now: 1 });
+      bridge.setActiveConversation("shutdown-timeout");
+      const els = mockElements();
+      const svc = mockService({ hold: true });
+      const panel = new ChatPanel(svc, els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      els.input.value = "超时后仍要安全保存";
+      panel["startSend"]();
+      for (let i = 0; i < 50 && !panel.getActivePersistRequestId(); i++) await sleep(10);
+      assert(panel.getActivePersistRequestId(), "timeout test has active persisted request");
+      panel["shutdownWaitTimeoutMs"] = 20;
+
+      let timeoutKind = "";
+      try {
+        await panel.shutdown();
+      } catch (err) {
+        timeoutKind = err.kind ?? "";
+      }
+      assert(timeoutKind === "timeout", "shutdown reports a classified wait timeout");
+      assert(bridge.isAvailable(), "timeout leaves Bridge available and does not close it");
+
+      // 释放原发送任务；第一次 shutdown 已因 timeout 中止，不得在后台继续 close。
+      svc.release();
+      await sleep(30);
+      assert(bridge.isAvailable(), "timed-out shutdown does not continue closing Bridge in background");
+
+      await panel.shutdown();
+      assert(!bridge.isAvailable(), "shutdown retry closes Bridge after the original task settles");
+      const reopened = await reopen(file);
+      const messages = reopened.getConversationMessages("shutdown-timeout");
+      assert(messages.length === 2 && messages[1].status === "cancelled", "retry persists cancelled turn after timeout");
+      await reopened.close();
+    }
+
+    // B.3.3：终态保存失败必须阻止关闭，修复后允许重试
+    {
+      const file = join(dir, "shutdown-persist-failure.sqlite");
+      const adapter = new NodeFileAdapter(file);
+      const bridge = await ChatHistoryBridge.open(adapter);
+      await bridge.createConversation({ id: "shutdown-fail", title: "Shutdown fail", now: 1 });
+      bridge.setActiveConversation("shutdown-fail");
+      const els = mockElements();
+      const svc = mockService({ hold: true });
+      const panel = new ChatPanel(svc, els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      els.input.value = "必须保存";
+      panel["startSend"]();
+      for (let i = 0; i < 50 && !panel.getActivePersistRequestId(); i++) await sleep(10);
+      assert(panel.getActivePersistRequestId(), "failure test has active persisted request");
+      svc.release();
+      // wait until the send task has settled, leaving its turn pending for shutdown to finalize
+      for (let i = 0; i < 50 && svc.hasActiveRequest(); i++) await sleep(10);
+      adapter.failWrites = 2;
+      let failed = false;
+      try { await panel.shutdown(); } catch { failed = true; }
+      assert(failed && bridge.isAvailable(), "persistence failure rejects shutdown and keeps Bridge open");
+      await panel.shutdown();
+      const reopened = await reopen(file);
+      const messages = reopened.getConversationMessages("shutdown-fail");
+      assert(messages.length === 2 && messages[1].status === "cancelled", "shutdown retry persists terminal state");
+      await reopened.close();
+    }
+
+    // B.3.3：历史初始化失败时必须 fail closed，不能在没有可用 Bridge 时退出
+    {
+      const panel = new ChatPanel(mockService(), mockElements());
+      panel.markHistoryUnavailable(new Error("模拟 SQLite 初始化失败"));
+      let firstKind = "";
+      try {
+        await panel.shutdown();
+      } catch (err) {
+        firstKind = err.kind ?? "";
+      }
+      assert(firstKind === "persistence", "history initialization failure blocks controlled shutdown");
+      assert(!panel["destroyed"], "panel is not destroyed when history initialization failed");
+      assert(panel["historyBridge"] === null, "failed initialization does not fabricate a Bridge");
+
+      let retryKind = "";
+      try {
+        await panel.shutdown();
+      } catch (err) {
+        retryKind = err.kind ?? "";
+      }
+      assert(retryKind === "persistence" && !panel["destroyed"], "repeated shutdown attempt remains fail closed");
+      panel.destroy();
+    }
+
     // 10. 销毁后的操作不更新 DOM，也不抛错
     {
       const bridge = await reopen(join(dir, "destroyed.sqlite"));

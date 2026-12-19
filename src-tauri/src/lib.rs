@@ -1,17 +1,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, State,
+    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 
 const PET_LABEL: &str = "pet";
-/// 前端收到后执行清理（取消 AI 请求、停止动画/定时器），再调用 quit_app。
+/// 前端收到后执行受控关闭；只有前端确认持久化完成后 Rust 才退出。
 const QUIT_EVENT: &str = "yura:quit";
-/// 前端清理的最长等待时间，超时后 Rust 端强制退出，保证“退出”一定生效。
-const QUIT_FALLBACK_MS: u64 = 1500;
+
+/// Rust 端只记录是否已确认退出，绝不因固定延时而强制终止进程。
+struct ShutdownState(AtomicBool);
 
 /// 托盘是否创建成功。创建失败时禁止“隐藏到托盘”，避免窗口隐藏后无法找回。
 struct TrayState(AtomicBool);
@@ -40,14 +40,30 @@ fn toggle_pet(app: &AppHandle) {
     }
 }
 
-/// 请求退出：先通知前端做清理；前端未响应（例如 WebView 已卡死）时兜底强制退出。
-fn request_quit(app: &AppHandle) {
-    let _ = app.emit(QUIT_EVENT, ());
-    let handle = app.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(QUIT_FALLBACK_MS));
-        handle.exit(0);
-    });
+/// 请求退出只发出事件，不自行退出；前端完成持久化后必须显式确认。
+fn emit_quit_request(app: &AppHandle) {
+    if let Err(error) = app.emit(QUIT_EVENT, ()) {
+        eprintln!("[Yura Pet] failed to emit shutdown request: {error}");
+    }
+}
+
+#[tauri::command]
+fn request_quit(app: AppHandle) {
+    emit_quit_request(&app);
+}
+
+#[tauri::command]
+fn confirm_shutdown(app: AppHandle, state: State<'_, ShutdownState>) -> Result<(), String> {
+    if state.0.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn cancel_shutdown(state: State<'_, ShutdownState>) {
+    state.0.store(false, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -120,11 +136,6 @@ fn chat_db_file(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 }
 
 #[tauri::command]
-fn quit_app(app: AppHandle) {
-    app.exit(0);
-}
-
-#[tauri::command]
 fn hide_to_tray(app: AppHandle, state: State<'_, TrayState>) -> Result<(), String> {
     if !state.0.load(Ordering::SeqCst) {
         return Err("系统托盘不可用，已取消隐藏".into());
@@ -147,7 +158,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_pet(app),
             "tray-hide" => hide_pet(app),
-            "tray-quit" => request_quit(app),
+            "tray-quit" => emit_quit_request(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -179,7 +190,20 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(TrayState(AtomicBool::new(false)))
-        .invoke_handler(tauri::generate_handler![quit_app, hide_to_tray, chat_db_path, chat_db_read, chat_db_write])
+        .manage(ShutdownState(AtomicBool::new(false)))
+        .invoke_handler(tauri::generate_handler![request_quit, confirm_shutdown, cancel_shutdown, hide_to_tray, chat_db_path, chat_db_read, chat_db_write])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle();
+                let tray_available = app.state::<TrayState>().0.load(Ordering::SeqCst);
+                if tray_available {
+                    hide_pet(&app);
+                } else {
+                    emit_quit_request(&app);
+                }
+            }
+        })
         .setup(|app| {
             eprintln!("[Yura Pet] started");
             match setup_tray(app.handle()) {
