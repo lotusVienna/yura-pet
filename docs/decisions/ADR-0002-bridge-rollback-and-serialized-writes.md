@@ -100,7 +100,7 @@ B.3.2 需要支持会话删除、重命名以及操作失败后的数据恢复�
 
 开始 Unified Shutdown 后，重新确认 Bridge 的关闭必须与所有写入及失败补偿共享同一 `exclusive()` 队列。B.3.3 分支已将 `close()` 放入该队列，并保留 inconsistent 状态下不 flush 的约束；同时整合删除写盘失败期间并发 close 的真实磁盘 SQLite 回归测试。
 
-该变更当前位于 Draft PR #4，尚未通过 CI、代码审核或 Windows 实机验收。此记录不代表 ADR 风险已最终关闭。Store Public API 重构仍不在 B.3.3 范围内，`store.ts` 继续冻结。
+该变更当前位于 Draft PR #4。GitHub Actions run #67 已通过；代码审核仍在进行。负责人于 2026-12-19 报告 Windows 正常退出/托盘退出、生成中取消及重启恢复已生成部分回复通过；Windows 故障注入（终态写入失败、15 秒超时/重试）尚未实测。此记录不代表 ADR 风险已最终关闭。Store Public API 重构仍不在 B.3.3 范围内，`store.ts` 继续冻结。
 
 ## 8. 重新评估条件（Review Conditions）
 - ChatHistoryStore 内部数据库接口发生变化。
