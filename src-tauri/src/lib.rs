@@ -41,15 +41,15 @@ fn toggle_pet(app: &AppHandle) {
 }
 
 /// 请求退出只发出事件，不自行退出；前端完成持久化后必须显式确认。
-fn request_quit(app: &AppHandle) {
+fn emit_quit_request(app: &AppHandle) {
     if let Err(error) = app.emit(QUIT_EVENT, ()) {
         eprintln!("[Yura Pet] failed to emit shutdown request: {error}");
     }
 }
 
 #[tauri::command]
-fn request_quit_command(app: AppHandle) {
-    request_quit(&app);
+fn request_quit(app: AppHandle) {
+    emit_quit_request(&app);
 }
 
 #[tauri::command]
@@ -158,7 +158,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "tray-show" => show_pet(app),
             "tray-hide" => hide_pet(app),
-            "tray-quit" => request_quit(app),
+            "tray-quit" => emit_quit_request(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -191,7 +191,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(TrayState(AtomicBool::new(false)))
         .manage(ShutdownState(AtomicBool::new(false)))
-        .invoke_handler(tauri::generate_handler![request_quit_command, confirm_shutdown, cancel_shutdown, hide_to_tray, chat_db_path, chat_db_read, chat_db_write])
+        .invoke_handler(tauri::generate_handler![request_quit, confirm_shutdown, cancel_shutdown, hide_to_tray, chat_db_path, chat_db_read, chat_db_write])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -200,7 +200,7 @@ pub fn run() {
                 if tray_available {
                     hide_pet(&app);
                 } else {
-                    request_quit(&app);
+                    emit_quit_request(&app);
                 }
             }
         })
