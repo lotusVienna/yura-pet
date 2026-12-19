@@ -561,6 +561,30 @@ async function main() {
       await reopened.close();
     }
 
+    // B.3.3：历史初始化失败时必须 fail closed，不能在没有可用 Bridge 时退出
+    {
+      const panel = new ChatPanel(mockService(), mockElements());
+      panel.markHistoryUnavailable(new Error("模拟 SQLite 初始化失败"));
+      let firstKind = "";
+      try {
+        await panel.shutdown();
+      } catch (err) {
+        firstKind = err.kind ?? "";
+      }
+      assert(firstKind === "persistence", "history initialization failure blocks controlled shutdown");
+      assert(!panel["destroyed"], "panel is not destroyed when history initialization failed");
+      assert(panel["historyBridge"] === null, "failed initialization does not fabricate a Bridge");
+
+      let retryKind = "";
+      try {
+        await panel.shutdown();
+      } catch (err) {
+        retryKind = err.kind ?? "";
+      }
+      assert(retryKind === "persistence" && !panel["destroyed"], "repeated shutdown attempt remains fail closed");
+      panel.destroy();
+    }
+
     // 10. 销毁后的操作不更新 DOM，也不抛错
     {
       const bridge = await reopen(join(dir, "destroyed.sqlite"));
