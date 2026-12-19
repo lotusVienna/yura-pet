@@ -425,7 +425,7 @@ export class ChatPanel {
 
   /** 重命名。失败时数据库与内存都保持旧名称（由 bridge 回滚保证）。 */
   renameConversation(id: string, title: string): Promise<boolean> {
-    if (this.destroyed) return Promise.resolve(false);
+    if (this.destroyed || this.shuttingDown) return Promise.resolve(false);
     return this.runSessionOp(async () => {
       if (!(await this.prepareSessionOp())) return false;
       const bridge = this.historyBridge;
@@ -444,7 +444,7 @@ export class ChatPanel {
    * 删除后切到最近的剩余会话，没有剩余则进入空状态，不自动创建会话。
    */
   deleteConversation(id: string): Promise<boolean> {
-    if (this.destroyed) return Promise.resolve(false);
+    if (this.destroyed || this.shuttingDown) return Promise.resolve(false);
     return this.runSessionOp(async () => {
       if (!(await this.prepareSessionOp())) return false;
       const bridge = this.historyBridge;
@@ -600,6 +600,7 @@ export class ChatPanel {
   }
 
   private showSessionDialog(options: { mode: "rename" | "delete"; title: string }): Promise<string | null> {
+    if (this.destroyed || this.shuttingDown) return Promise.resolve(null);
     if (!this.sessionDialog || !this.sessionDialogTitle || !this.sessionDialogMessage || !this.sessionDialogConfirm) return Promise.resolve(null);
     if (this.dialogResolver) this.resolveSessionDialog(null);
     const renaming = options.mode === "rename";
@@ -629,7 +630,7 @@ export class ChatPanel {
   }
 
   private toggleSessionPanel(): void {
-    if (this.destroyed || !this.sessionPanel) return;
+    if (this.destroyed || this.shuttingDown || !this.sessionPanel) return;
     if (this.sessionPanel.classList.contains("hidden")) {
       this.refreshSessionList();
       this.sessionPanel.classList.remove("hidden");
@@ -675,11 +676,12 @@ export class ChatPanel {
 
   /** 操作前：等历史就绪、恢复完成、切换空闲。返回 false 表示不能继续。 */
   private async prepareSessionOp(): Promise<boolean> {
+    if (this.destroyed || this.shuttingDown) return false;
     if (this.historyAttach.state === "initializing") {
       await this.historyAttach.ready;
       this.historyBridge = this.historyAttach.bridge;
     }
-    if (this.destroyed) return false;
+    if (this.destroyed || this.shuttingDown) return false;
     if (this.restorePromise) {
       try {
         await this.restorePromise;
@@ -688,7 +690,7 @@ export class ChatPanel {
       }
     }
     await this.switcher.waitIdle();
-    return !this.destroyed;
+    return !this.destroyed && !this.shuttingDown;
   }
 
   /** 取消活动请求并确认终态落盘。无活动请求返回 true；落盘失败返回 false 且保留关联。 */
