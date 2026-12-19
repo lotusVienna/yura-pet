@@ -1,0 +1,38 @@
+# Changelog
+
+记录对用户、开发流程、架构或数据行为有意义的变更。详细提交以 Git 历史为准。
+
+## [Unreleased]
+### Added
+- Phase 2.3.2-B.3.2 会话管理 UI：新建、会话列表、重命名、删除、空状态。
+- Bridge：`createConversation` / `renameConversation` / `deleteConversation` / `getConversationPreview`。
+- ADR-0002：Bridge 私有数据库访问的临时架构例外（Accepted）。
+
+### Fixed
+- 删除或重命名的持久化失败后，内存与磁盘不再不一致，失败操作不会被后续 flush 提交。
+- 删除会话不再留下孤儿消息（sql.js export 会重置 foreign_keys，级联删除失效）。
+- `Bridge.close()` 与进行中的删除/重命名并发时，不再把未回滚的变更落盘。
+
+### Changed
+- Bridge 的写库操作与 `close()` 经串行队列执行。
+- 聊天面板高度由 320px 调整为 372px。
+
+### Verification
+- 自动化：Linux 沙箱中 `npm test`（24 个文件，B.3.2 测试 77 条 PASS）、`npx tsc --noEmit`、`npm run build` 通过。
+- 未执行：Windows Tauri 构建与 Windows 实机验收。
+
+### Documentation
+- 建立长期项目文档入口与状态维护规范。
+- 新增架构、路线图、开发规范、数据库安全、测试验收和安全隐私文档。
+- 新增 ADR 管理目录与模板；新增 ADR-0002。
+
+## 历史阶段摘要
+> 以下来自项目历史交接记录，不是本次重新执行的测试结论。准确状态以 docs/PROJECT_STATUS.md、Git 源码和实机验收为准。
+- Phase 2.2.7.1：Windows 桌宠交互。
+- Phase 2.2.9：Ollama 连接。
+- Phase 2.2.10：Thinking 控制。
+- Phase 2.3.2-A：SQLite 持久化基础设施。
+- Phase 2.3.2-B.2：聊天自动保存。
+- Phase 2.3.2-B.2-H2：历史恢复。
+- Phase 2.3.2-B.3.1：Session Switching & Isolation。
+- Phase 2.3.2-B.3.2：Session Management UI；自动化测试通过，待独立代码审核与 Windows 实机验收。

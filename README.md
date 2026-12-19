@@ -1,22 +1,31 @@
-# Yura Pet v3 Phase 2.3.2-A
+# Yura Pet v3
 
-SQLite 聊天历史磁盘持久化基础设施。
+Yura Pet 是基于 Tauri 2、Rust、TypeScript、Vite 和 SQLite 的桌面宠物与 AI 助手项目。
 
-## 本阶段实现
+## 项目文档
+- [当前状态](docs/PROJECT_STATUS.md)
+- [架构](docs/ARCHITECTURE.md)
+- [开发路线图](docs/DEVELOPMENT_ROADMAP.md)
+- [开发规范](docs/DEVELOPMENT_RULES.md)
+- [数据库设计与数据安全](docs/DATABASE_DESIGN.md)
+- [测试与验收](docs/TESTING_GUIDE.md)
+- [安全与隐私](docs/SECURITY.md)
+- [变更记录](CHANGELOG.md)
+- [架构决策记录](docs/decisions/README.md)
+- [Windows 构建](BUILD-WINDOWS.md)
 
-- 数据库文件：`yura-chat.sqlite`
-- Windows 路径：`%APPDATA%\com.yura.pet\yura-chat.sqlite`
-- Linux 路径：`~/.local/share/com.yura.pet/yura-chat.sqlite`
-- Rust 命令：`chat_db_path` / `chat_db_read` / `chat_db_write`
-- 首次启动自动创建目录和数据库
-- Schema v2：messages.updated_at
-- 会话不存在时拒绝写入消息
-- 初始化失败返回明确错误
+## 快速开始
+以 package.json 和 BUILD-WINDOWS.md 为准。当前 npm scripts 包含 dev、build、preview、tauri、test。
 
-## 未接入
+常用命令：
+```bash
+npm install
+npm run dev
+npm test
+npm run build
+```
 
-ChatService、ChatPanel、OllamaProvider。下一阶段再集成。
+## 文档维护原则
+每个阶段结束时更新 PROJECT_STATUS.md、DEVELOPMENT_ROADMAP.md 和 CHANGELOG.md；架构决策写入 ADR。测试结果必须注明环境和证据。新对话或更换开发者时，先阅读项目状态，再检查 Git 当前源码。
 
-## Windows 实机
-
-本环境未执行 Windows 打包和实机验收。
+> 阶段状态以代码、可复现测试及 Windows 实机验收为准；历史报告不自动等同于当前代码已通过审核。
