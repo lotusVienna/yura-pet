@@ -28,8 +28,8 @@
 - 关闭前等待已接受的持久化工作。
 - 对等待超时、持久化失败和 Bridge 关闭失败进行明确分类（等待超时不触发强制退出）。
 - 不绕过 Store.close 的失败状态机进行不安全重试。
-- GitHub Actions run #64（HEAD `2e4f05bc46d98d41d348931d2055b980682cd143`）：TypeScript check PASS、automated tests PASS、Windows NSIS installer build PASS、artifact upload PASS。
-- Windows 实机关闭与 SQLite 持久化验收：NOT TESTED，仍需负责人安装该构建并实测。
+- GitHub Actions run #67（HEAD `a00616af281c0cdaa4b10eec6b9f64e8c03abcaf`）：TypeScript check PASS、automated tests PASS、Windows NSIS installer build PASS、artifact upload PASS。
+- Windows 实机：正常发送、生成中退出触发取消、重启恢复已生成的部分回复、正常退出与托盘退出 PASS（负责人报告）。终态写入失败和 15 秒超时/重试的 Windows 故障注入：NOT TESTED。
 
 当前实现范围：ChatPanel 受控 shutdown、Bridge.close 串行化、Rust request/confirm/cancel 握手、窗口关闭行为与回归测试。
 
