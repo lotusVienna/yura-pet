@@ -1,7 +1,7 @@
 import { getCurrentWindow, availableMonitors } from "@tauri-apps/api/window";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { check } from "@tauri-apps/plugin-updater";
-import { relaunch, exit } from "@tauri-apps/plugin-process";
+import { relaunch } from "@tauri-apps/plugin-process";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { petState } from "./modules/state";
@@ -26,16 +26,19 @@ const settingsEl = document.getElementById("settings-panel") as HTMLElement;
 
 const anim = new AnimationController(spriteEl);
 const chat = new ChatPanel();
-void ChatHistoryBridge.open(new TauriFileAdapter()).then((bridge) => {
+const historyReady = ChatHistoryBridge.open(new TauriFileAdapter()).then((bridge) => {
   if (destroyed) {
-    void bridge.close();
-    return;
+    // shutdown 若已开始，会在 historyReady 后统一关闭；这里不再抢先关闭。
+    chat.setHistoryBridge(bridge);
+    return bridge;
   }
   chat.setHistoryBridge(bridge);
   if (!bridge.isAvailable()) console.error("聊天历史不可用:", bridge.getError());
+  return bridge;
 }).catch((err) => {
   console.error("聊天历史初始化失败:", err);
   if (!destroyed) chat.markHistoryUnavailable(err);
+  return null;
 });
 
 let bubbleTimer: number | null = null;
@@ -207,19 +210,33 @@ async function hideToTray(): Promise<void> {
   }
 }
 
-/** 退出：先清理（取消 AI 请求、停止动画/定时器、移除监听），再由 Rust 结束进程。 */
+/** 用户请求退出：由 Rust 发起统一退出事件，前端完成持久化后再确认退出。 */
 async function quitApp(): Promise<void> {
-  if (quitting) return;
-  quitting = true;
-  cleanup();
   try {
-    await invoke("quit_app");
+    await invoke("request_quit");
   } catch (err) {
-    console.error("quit_app failed, fallback to process exit:", err);
+    console.error("request_quit failed:", err);
+    showMessage("无法启动退出流程，请检查应用状态", 3500);
+  }
+}
+
+/** 只有 ChatPanel 与 Bridge 明确完成关闭后，才允许 Rust 结束进程。 */
+async function completeShutdown(): Promise<void> {
+  if (quitting || destroyed) return;
+  quitting = true;
+  try {
+    await historyReady;
+    await chat.shutdown();
+    cleanup();
+    await invoke("confirm_shutdown");
+  } catch (err) {
+    quitting = false;
+    console.error("受控关闭失败，应用保持运行:", err);
+    showMessage(`关闭未完成，数据未确认保存：${String(err)}。请检查后重试。`, 6000);
     try {
-      await exit(0);
-    } catch (err2) {
-      console.error("exit failed:", err2);
+      await invoke("cancel_shutdown");
+    } catch (cancelErr) {
+      console.error("cancel_shutdown failed:", cancelErr);
     }
   }
 }
@@ -601,7 +618,7 @@ async function setupQuitListener(): Promise<void> {
   if (destroyed) return;
   try {
     const un = await listen("yura:quit", () => {
-      void quitApp();
+      void completeShutdown();
     });
     if (destroyed) {
       un();
