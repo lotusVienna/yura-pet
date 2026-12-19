@@ -1162,6 +1162,21 @@ export class ChatPanel {
     this.service.cancel("destroy");
 
     const task = (async () => {
+      // 初始化失败或尚未附加唯一 Bridge 时，无法证明聊天历史已安全持久化；必须 fail closed。
+      if (this.historyAttach.state === "initializing") {
+        await this.waitForShutdown(this.historyAttach.ready, "聊天历史初始化");
+      }
+      if (
+        this.historyAttach.state !== "available" ||
+        !this.historyBridge ||
+        !this.historyBridge.isAvailable()
+      ) {
+        throw new ChatPanelShutdownError(
+          "persistence",
+          "聊天历史初始化失败或 Bridge 不可用，无法确认数据安全，已阻止退出"
+        );
+      }
+
       // 先排空已接受的恢复与会话切换/管理操作，避免 Bridge 在操作中途关闭。
       if (this.restorePromise) await this.waitForShutdown(this.restorePromise, "历史恢复");
       if (this.switcher.isBusy()) await this.waitForShutdown(this.switcher.waitIdle(), "会话切换");
