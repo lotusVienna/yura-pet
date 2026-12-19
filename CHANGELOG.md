@@ -13,8 +13,8 @@
 - 移除 Rust 固定 1500ms 强制退出兜底；原生窗口关闭在托盘可用时隐藏到托盘，否则走受控退出。
 
 ### Verification
-- GitHub Actions run #64（HEAD `2e4f05bc46d98d41d348931d2055b980682cd143`）：TypeScript check PASS、automated tests PASS、Windows NSIS installer build PASS、artifact upload PASS。
-- Windows B.3.3 实机关闭与 SQLite 持久化验收：NOT TESTED。
+- GitHub Actions run #67（HEAD `a00616af281c0cdaa4b10eec6b9f64e8c03abcaf`）：TypeScript check PASS、automated tests PASS、Windows NSIS installer build PASS、artifact upload PASS。
+- Windows 实机：正常退出/托盘退出、生成中取消、重启恢复已生成部分回复 PASS（负责人报告）；终态写入失败与等待超时/重试的 Windows 故障注入 NOT TESTED。
 
 ### Added
 - Phase 2.3.2-B.3.2 会话管理 UI：新建、会话列表、重命名、删除、空状态。
