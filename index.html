@@ -69,6 +69,19 @@
       </div>
     </div>
 
+    <!-- 会话操作弹窗：应用内渲染，避免 WebView2 原生 prompt/confirm 尺寸异常 -->
+    <div id="chat-session-dialog" class="chat-session-dialog hidden no-drag" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="chat-session-dialog-title">
+      <div class="chat-session-dialog-card">
+        <h2 id="chat-session-dialog-title">会话操作</h2>
+        <p id="chat-session-dialog-message"></p>
+        <input id="chat-session-dialog-input" class="no-drag" type="text" maxlength="60" autocomplete="off" />
+        <div class="chat-session-dialog-actions">
+          <button id="chat-session-dialog-cancel" type="button">取消</button>
+          <button id="chat-session-dialog-confirm" type="button">确认</button>
+        </div>
+      </div>
+    </div>
+
     <!-- 聊天面板 -->
     <div id="chat-panel" class="chat-panel hidden no-drag">
       <div class="chat-header">
