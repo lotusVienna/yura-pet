@@ -49,4 +49,4 @@
 - Phase 2.3.2-B.2：聊天自动保存。
 - Phase 2.3.2-B.2-H2：历史恢复。
 - Phase 2.3.2-B.3.1：Session Switching & Isolation。
-- Phase 2.3.2-B.3.2：Session Management UI；自动化测试通过，待独立代码审核与 Windows 实机验收。
+- Phase 2.3.2-B.3.2：Session Management UI；Windows 实机验收已由项目负责人于 2026-12-19 确认结束，PR #2/#3 仍待最终审核与合并。
