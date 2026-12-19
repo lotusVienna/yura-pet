@@ -49,6 +49,37 @@ class NodeFileAdapter {
   }
 }
 
+class BlockedFailAdapter extends NodeFileAdapter {
+  constructor(filePath) {
+    super(filePath);
+    this.blockNextWrite = false;
+    this.writeStarted = null;
+    this.signalWriteStarted = null;
+    this.writeGate = null;
+    this.releaseWrite = null;
+  }
+  armBlockedFailure() {
+    this.blockNextWrite = true;
+    this.writeStarted = new Promise((resolve) => { this.signalWriteStarted = resolve; });
+    this.writeGate = new Promise((resolve) => { this.releaseWrite = resolve; });
+  }
+  async waitForBlockedWrite() {
+    await this.writeStarted;
+  }
+  releaseBlockedWrite() {
+    this.releaseWrite?.();
+  }
+  async write(bytes) {
+    if (this.blockNextWrite) {
+      this.blockNextWrite = false;
+      this.signalWriteStarted?.();
+      await this.writeGate;
+      throw new Error("注入的并发关闭写盘失败");
+    }
+    await super.write(bytes);
+  }
+}
+
 function trackingLog() {
   const children = [];
   return {
@@ -74,18 +105,37 @@ function trackingLog() {
 }
 
 function mockElements() {
-  const mk = () => ({
-    classList: { add() {}, remove() {}, contains() { return false; } },
-    style: {},
-    textContent: "",
-    value: "",
-    innerHTML: "",
-    appendChild() {},
-    addEventListener() {},
-    removeEventListener() {},
-    focus() {},
-  });
-  return { panel: mk(), log: trackingLog(), input: Object.assign(mk(), { value: "" }), sendBtn: mk(), stopBtn: mk(), closeBtn: mk(), modelSelect: Object.assign(mk(), { value: "llama3.2" }), statusEl: mk() };
+  const mk = () => {
+    const listeners = {};
+    const classes = new Set();
+    return {
+      classList: {
+        add(name) { classes.add(name); },
+        remove(name) { classes.delete(name); },
+        contains(name) { return classes.has(name); },
+        toggle(name, force) { if (force === undefined ? !classes.has(name) : force) classes.add(name); else classes.delete(name); },
+      },
+      style: {},
+      textContent: "",
+      value: "",
+      innerHTML: "",
+      hidden: false,
+      maxLength: 0,
+      appendChild() {},
+      addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+      removeEventListener() {},
+      setAttribute() {},
+      focus() {},
+      click() { for (const fn of listeners.click ?? []) fn({ target: this, stopPropagation() {} }); },
+    };
+  };
+  return {
+    panel: mk(), log: trackingLog(), input: Object.assign(mk(), { value: "" }),
+    sendBtn: mk(), stopBtn: mk(), closeBtn: mk(),
+    modelSelect: Object.assign(mk(), { value: "llama3.2" }), statusEl: mk(),
+    sessionDialog: mk(), sessionDialogTitle: mk(), sessionDialogMessage: mk(),
+    sessionDialogInput: mk(), sessionDialogCancel: mk(), sessionDialogConfirm: mk(),
+  };
 }
 
 function mockService(opts = {}) {
@@ -166,6 +216,32 @@ async function main() {
       assert(re.getConversationMessages("a").length === 2, "disk still has A's messages");
       assert(re.getConversationMessages("b").length === 4, "other session's later messages persisted");
       await re.close();
+    }
+
+    // 1b. 删除写盘失败期间并发 close：关闭必须等待 Bridge 补偿后再最终 flush
+    {
+      const file = join(dir, "del-close-race.sqlite");
+      const adapter = new BlockedFailAdapter(file);
+      const bridge = await ChatHistoryBridge.open(adapter);
+      await bridge.createConversation({ id: "a", title: "A", now: 1 });
+      await seed(bridge, "a", "ra", "A问", "A答", 10);
+      const beforeConversation = JSON.stringify(bridge.getConversationById("a"));
+      const beforeMessages = JSON.stringify(bridge.getConversationMessages("a"));
+
+      adapter.armBlockedFailure();
+      const deleting = bridge.deleteConversation("a");
+      await adapter.waitForBlockedWrite();
+      const closing = bridge.close();
+      adapter.releaseBlockedWrite();
+
+      const result = await deleting;
+      assert(result.ok === false && /已保留/.test(result.error), "delete fails while close is waiting");
+      await closing;
+
+      const reopened = await reopen(file);
+      assert(JSON.stringify(reopened.getConversationById("a")) === beforeConversation, "concurrent close preserves conversation after delete rollback");
+      assert(JSON.stringify(reopened.getConversationMessages("a")) === beforeMessages, "concurrent close preserves messages after delete rollback");
+      await reopened.close();
     }
 
     // 2. 重命名失败：名称与 updatedAt 恢复，后续 flush 不提交
@@ -307,6 +383,28 @@ async function main() {
       panel2.destroy();
     }
 
+    // 8. 应用内会话弹窗：重命名预填、确认返回、取消关闭，删除不显示输入框
+    {
+      const bridge = await reopen(join(dir, "dialog.sqlite"));
+      await bridge.createConversation({ id: "dlg", title: "原名称", now: 1 });
+      const els = mockElements();
+      const panel = new ChatPanel(mockService(), els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      const renamePromise = panel["showSessionDialog"]({ mode: "rename", title: "原名称" });
+      assert(!els.sessionDialog.classList.contains("hidden"), "rename dialog becomes visible");
+      assert(els.sessionDialogInput.value === "原名称" && els.sessionDialogInput.maxLength === 60, "rename dialog prefills and limits title");
+      els.sessionDialogInput.value = "新名称";
+      els.sessionDialogConfirm.click();
+      assert(await renamePromise === "新名称" && els.sessionDialog.classList.contains("hidden"), "rename dialog confirms entered title");
+      const deletePromise = panel["showSessionDialog"]({ mode: "delete", title: "原名称" });
+      assert(els.sessionDialogInput.hidden && els.sessionDialogMessage.textContent.includes("不可恢复"), "delete dialog hides input and warns about permanence");
+      els.sessionDialogCancel.click();
+      assert(await deletePromise === null && bridge.getConversationById("dlg") !== null, "cancelled delete leaves conversation intact");
+      panel.destroy();
+      await bridge.close();
+    }
+
     // 8. 删除生成中的活动会话：先取消并落盘终态，再删除
     {
       localStorage.removeItem("yura-last-conversation-id");
@@ -362,6 +460,105 @@ async function main() {
       assert(bridge.getConversationMessages("a").length === 2, "messages kept");
       await bridge.close();
       panel.destroy();
+    }
+
+    // B.3.3：受控关闭等待正在发送的请求与终态持久化，再关闭 Bridge
+    {
+      localStorage.removeItem("yura-last-conversation-id");
+      const file = join(dir, "controlled-shutdown.sqlite");
+      const bridge = await reopen(file);
+      await bridge.createConversation({ id: "shutdown", title: "Shutdown", now: 1 });
+      bridge.setActiveConversation("shutdown");
+      const els = mockElements();
+      const svc = mockService({ hold: true });
+      const panel = new ChatPanel(svc, els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      els.input.value = "退出前保存";
+      panel["startSend"]();
+      for (let i = 0; i < 50 && !panel.getActivePersistRequestId(); i++) await sleep(10);
+      assert(panel.getActivePersistRequestId(), "shutdown test has active persisted request");
+
+      let shutdownDone = false;
+      const shuttingDown = panel.shutdown().then(() => { shutdownDone = true; });
+      await sleep(20);
+      assert(!shutdownDone, "shutdown waits for in-flight send task");
+      svc.release();
+      await shuttingDown;
+      assert(shutdownDone, "shutdown completes after send task and terminal persistence");
+      const reopened = await reopen(file);
+      const messages = reopened.getConversationMessages("shutdown");
+      assert(messages.length === 2 && messages[1].status === "cancelled", "shutdown persists cancelled assistant turn before Bridge close");
+      await reopened.close();
+    }
+
+    // B.3.3：等待超时后旧 shutdown 链必须中止；原任务结束后可安全重试
+    {
+      const file = join(dir, "shutdown-timeout-retry.sqlite");
+      const bridge = await reopen(file);
+      await bridge.createConversation({ id: "shutdown-timeout", title: "Shutdown timeout", now: 1 });
+      bridge.setActiveConversation("shutdown-timeout");
+      const els = mockElements();
+      const svc = mockService({ hold: true });
+      const panel = new ChatPanel(svc, els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      els.input.value = "超时后仍要安全保存";
+      panel["startSend"]();
+      for (let i = 0; i < 50 && !panel.getActivePersistRequestId(); i++) await sleep(10);
+      assert(panel.getActivePersistRequestId(), "timeout test has active persisted request");
+      panel["shutdownWaitTimeoutMs"] = 20;
+
+      let timeoutKind = "";
+      try {
+        await panel.shutdown();
+      } catch (err) {
+        timeoutKind = err.kind ?? "";
+      }
+      assert(timeoutKind === "timeout", "shutdown reports a classified wait timeout");
+      assert(bridge.isAvailable(), "timeout leaves Bridge available and does not close it");
+
+      // 释放原发送任务；第一次 shutdown 已因 timeout 中止，不得在后台继续 close。
+      svc.release();
+      await sleep(30);
+      assert(bridge.isAvailable(), "timed-out shutdown does not continue closing Bridge in background");
+
+      await panel.shutdown();
+      assert(!bridge.isAvailable(), "shutdown retry closes Bridge after the original task settles");
+      const reopened = await reopen(file);
+      const messages = reopened.getConversationMessages("shutdown-timeout");
+      assert(messages.length === 2 && messages[1].status === "cancelled", "retry persists cancelled turn after timeout");
+      await reopened.close();
+    }
+
+    // B.3.3：终态保存失败必须阻止关闭，修复后允许重试
+    {
+      const file = join(dir, "shutdown-persist-failure.sqlite");
+      const adapter = new NodeFileAdapter(file);
+      const bridge = await ChatHistoryBridge.open(adapter);
+      await bridge.createConversation({ id: "shutdown-fail", title: "Shutdown fail", now: 1 });
+      bridge.setActiveConversation("shutdown-fail");
+      const els = mockElements();
+      const svc = mockService({ hold: true });
+      const panel = new ChatPanel(svc, els);
+      panel.setHistoryBridge(bridge);
+      await panel.restoreHistoryOnce();
+      els.input.value = "必须保存";
+      panel["startSend"]();
+      for (let i = 0; i < 50 && !panel.getActivePersistRequestId(); i++) await sleep(10);
+      assert(panel.getActivePersistRequestId(), "failure test has active persisted request");
+      svc.release();
+      // wait until the send task has settled, leaving its turn pending for shutdown to finalize
+      for (let i = 0; i < 50 && svc.hasActiveRequest(); i++) await sleep(10);
+      adapter.failWrites = 2;
+      let failed = false;
+      try { await panel.shutdown(); } catch { failed = true; }
+      assert(failed && bridge.isAvailable(), "persistence failure rejects shutdown and keeps Bridge open");
+      await panel.shutdown();
+      const reopened = await reopen(file);
+      const messages = reopened.getConversationMessages("shutdown-fail");
+      assert(messages.length === 2 && messages[1].status === "cancelled", "shutdown retry persists terminal state");
+      await reopened.close();
     }
 
     // 10. 销毁后的操作不更新 DOM，也不抛错

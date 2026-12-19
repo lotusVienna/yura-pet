@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 ### Added
+- B.3.3：ChatPanel 新增可等待的受控 shutdown，等待历史恢复、会话操作、发送任务和终态持久化。
+- Rust 退出握手：request_quit → 前端完成受控关闭 → confirm_shutdown；持久化失败可 cancel_shutdown，阻止进程退出。
+- B.3.3 回归测试：验证关闭等待进行中的发送、取消轮次落盘、终态写入失败时拒绝关闭。
+
+### Fixed
+- Bridge.close() 纳入 Bridge exclusive 写操作队列，避免关闭最终 flush 与失败补偿竞争。
+- 移除 Rust 固定 1500ms 强制退出兜底；原生窗口关闭在托盘可用时隐藏到托盘，否则走受控退出。
+
+### Verification
+- B.3.3 CI run 尚在执行/待确认；自动化测试、类型检查、Rust 检查和 Windows 安装包构建均未在本记录中标记为通过。
+- Windows B.3.3 实机关闭与 SQLite 持久化验收：NOT TESTED。
+
+### Added
 - Phase 2.3.2-B.3.2 会话管理 UI：新建、会话列表、重命名、删除、空状态。
 - Bridge：`createConversation` / `renameConversation` / `deleteConversation` / `getConversationPreview`。
 - ADR-0002：Bridge 私有数据库访问的临时架构例外（Accepted）。
@@ -25,6 +38,7 @@
 - 建立长期项目文档入口与状态维护规范。
 - 新增架构、路线图、开发规范、数据库安全、测试验收和安全隐私文档。
 - 新增 ADR 管理目录与模板；新增 ADR-0002。
+- 提出 ADR-0003：桌宠与聊天界面拆分为独立 Tauri 窗口；明确 chat 窗口是唯一 Bridge/SQLite 写者，pet 窗口只负责桌宠与窗口控制。该方案仍为 Proposed，尚未实现或验证。
 
 ## 历史阶段摘要
 > 以下来自项目历史交接记录，不是本次重新执行的测试结论。准确状态以 docs/PROJECT_STATUS.md、Git 源码和实机验收为准。
@@ -35,4 +49,4 @@
 - Phase 2.3.2-B.2：聊天自动保存。
 - Phase 2.3.2-B.2-H2：历史恢复。
 - Phase 2.3.2-B.3.1：Session Switching & Isolation。
-- Phase 2.3.2-B.3.2：Session Management UI；自动化测试通过，待独立代码审核与 Windows 实机验收。
+- Phase 2.3.2-B.3.2：Session Management UI；Windows 实机验收已由项目负责人于 2026-12-19 确认结束，PR #2/#3 仍待最终审核与合并。

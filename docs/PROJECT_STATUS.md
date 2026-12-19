@@ -2,7 +2,7 @@
 
 > 本文件是交接入口，不是源码事实的替代品。每次开始工作都必须对照目标分支最新 Commit 复核。
 
-文档基线：本次更新对应的源码是 B.3.2 实现版本（含删除/重命名回滚修复）。此前记录的 main 分支 Commit 66be85c5746e31ac82d56fe73bcfb70541e0bb93（2026-12-17）是否已包含这些修改，**待对照 Git 确认**；未确认前不要把该 Commit 当作 B.3.2 修复的交付 Commit。
+文档基线：B.3.3 开发分支 `feat/b33-unified-shutdown`。正式 main 仍为旧基线；PR #2、#3、#4 均未合并。B.3.2 Windows 实机验收已由项目负责人于 2026-12-19 明确确认结束；该用户验收记录不代表 PR 已合并或 B.3.3 已验收。
 
 ## 仓库信息
 - 仓库：lotusVienna/yura-pet
@@ -12,9 +12,9 @@
 - npm scripts：dev、build、preview、tauri、test
 
 ## 当前首要工作
-**Phase 2.3.2-B.3.2 独立代码审核，然后 Windows 构建与实机验收。**
+**Phase 2.3.2-B.3.3 — Unified Shutdown。**
 
-状态：**TESTED（仅自动化）**。代码已实现，自动化测试通过；尚未经过独立代码审核，Windows Tauri 构建与实机验收均未执行。
+状态：**IN_PROGRESS**。Draft PR #4 已创建；实现了 ChatPanel 可等待 shutdown、Bridge.close 串行化、Rust 退出确认握手及关闭回归测试。B.3.3 CI 与 Windows 实机验收仍待验证。
 
 ### B.3.2 已实现
 - 新建会话、会话列表（按 updatedAt 倒序，当前会话高亮，显示名称/摘要/时间）、重命名、删除（二次确认）、空状态。
@@ -42,9 +42,9 @@ Bridge 通过类型转换访问 `store.db` 并执行原始 SQL，以便精确还
 | 2.3.2-A SQLite 持久化 | 已完成并冻结 | 不得无理由修改 |
 | 2.3.2-B.2 自动保存 | 已完成并冻结 | 不得无理由修改 |
 | 2.3.2-B.2-H2 历史恢复 | Windows 实机验收通过（历史记录） | 回归时按需验证 |
-| 2.3.2-B.3.1 会话切换与隔离 | 代码审核曾通过；多会话实机验收未完成 | 与 B.3.2 一并验收 |
-| 2.3.2-B.3.2 会话管理 UI | TESTED（自动化）；独立代码审核、Windows 构建、实机验收未完成 | 当前工作 |
-| 2.3.2-B.3.3 Unified Shutdown | 尚未开始 | B.3.2 验收通过后再启动 |
+| 2.3.2-B.3.1 会话切换与隔离 | Windows 实机验收由负责人确认已随 B.3.2 验收结束 | 回归时按需验证 |
+| 2.3.2-B.3.2 会话管理 UI | Windows 实机验收由负责人确认完成；PR #2/#3 尚未合并 | 等待最终代码审核与合并授权 |
+| 2.3.2-B.3.3 Unified Shutdown | IN_PROGRESS；Draft PR #4 | 完成 CI、代码审核、Windows 实机验收后暂停等待负责人验收 |
 
 “历史记录”来自此前交接，不代表本次重新执行过。
 
@@ -54,23 +54,26 @@ Bridge 通过类型转换访问 `store.db` 并执行原始 SQL，以便精确还
 - `npx tsc --noEmit`：通过。
 - `npm run build`：通过（有 Vite 的动态导入与分包警告，不影响构建）。
 - 变异验证：分别临时移除重命名回滚、移除 close 互斥后，对应测试失败；恢复后通过。
-- **未执行**：Windows Tauri 构建、Windows 实机验收、真实应用内的 prompt/confirm 弹窗验证。
+- B.3.2 Windows Tauri 构建：历史 CI run #37 成功；该记录不代表当前 B.3.3 构建。
+- B.3.2 Windows 实机验收：项目负责人于 2026-12-19 明确确认已结束；本对话不重新声称执行或复测。
+- B.3.2 原生 prompt/confirm 已由 PR #3 的应用内对话框替换；PR #3 尚未合并。
 
 ## 当前风险
-- 尚无独立代码审核结论。
+- PR #2/#3 尚未合并；其变更在 B.3.3 开发分支中集成，仍需最终审核与合并授权。
 - 基线 Commit 与 B.3.2 修复（含 close 互斥修复）的对应关系待对照 Git 确认；这些修改需要重新提交。
-- B.3.1 与 B.3.2 的多会话 Windows 实机验收均未完成。
+- B.3.2 实机验收已由负责人确认结束；具体逐项验收结果以负责人实机记录为准。
 - 删除确认与重命名输入使用 `window.confirm` / `window.prompt`，在 Tauri 窗口中的行为未验证；不可用时需改为应用内对话框。
 - 聊天面板高度由 320px 调为 372px，窗口 400px 高，是否被截断需实机确认。
 - Bridge 访问 `store.db` 属于对冻结模块的例外，依赖 ChatHistoryStore 的内部字段名；若 store.ts 重构会失效（运行时有检查并报错，不会静默损坏）。
-- B.3.3 关闭流程尚未开始。
+- B.3.3 目前没有通过 CI 的最终证据；关闭等待超时、持久化失败与 Bridge close 失败已在 ChatPanel 层分类，但尚待自动化验证。
+- B.3.3 未实现自动强制退出超时：等待超时只报告失败并保持应用运行，避免在数据状态未知时退出。
 - 默认 Ollama 地址 192.168.250.116 写死在代码、测试与 CSP 中（见 docs/SECURITY.md）。
 
 ## 下一步
-1. 独立审核 B.3.2 源码，重点：Bridge 串行队列与回滚、chat.ts 会话操作并发、冻结文件是否未被改动。
-2. ADR-0002 已接受为临时例外；独立审核时需确认该例外的实现符合 ADR 第 3 节的约束。
-3. 在 Windows 构建安装包，完成 docs/TESTING_GUIDE.md 中的 B.3.1 / B.3.2 实机清单。
-4. 实机通过后将 B.3.2 标记为 ACCEPTED，再启动 B.3.3。
+1. 完成 B.3.3 CI：npm test、TypeScript、Vite build、Rust check、Windows Tauri NSIS build 分项核验。
+2. 审核 shutdown 的异步任务排空、失败重试与 Bridge.close 串行化，尤其确认 timeout 后不会继续执行关闭链。
+3. Windows 实机验证：退出时活动 AI 请求取消、SQLite 终态落盘、正常退出；注入/模拟保存失败时应用不退出。
+4. B.3.3 验收通过后暂停，等待负责人验收；之后再单独评估 ADR-0003 双窗口与 Store Public API 重构。
 
 ## 状态更新规则
 每次阶段交付更新阶段状态、基线与交付 Commit、修改文件、测试环境与证据、Windows 实机验收、未解决风险和下一步。状态只能使用 PLANNED、IN_PROGRESS、BLOCKED、CODE_REVIEWED、TESTED、ACCEPTED 等明确标记。不得把代码完成、自动化测试通过、Windows 构建成功和用户实机验收混为一谈。
